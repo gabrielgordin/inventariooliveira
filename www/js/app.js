@@ -1595,18 +1595,31 @@
     if (tipo === 'importar-kml') {
       const k = Geo.lerKML(txt);
       if (!k.poligonos.length && !k.pontos.length) return toast('Nenhum polígono ou ponto no KML', 'erro');
-      const z = Geo.zonaDe((k.poligonos[0]?.coords[0] || k.pontos[0]).lon);
+      /* KML de parcelas (ex.: o consolidado do Google Earth): polígono "P01" = contorno da parcela,
+         ponto "P01" = centro, pontos "P01-V1"… = vértices. Polígono de parcela não vira estrato
+         e vértice não vira ponto planejado. */
+      const ehParcela = n => /^P\s*0*\d+$/i.test(String(n).trim()), ehVertice = n => /^P\s*\d+\s*-\s*V\s*\d+$/i.test(String(n).trim());
+      const parcKml = k.poligonos.filter(p => ehParcela(p.nome));
+      k.poligonos = k.poligonos.filter(p => !ehParcela(p.nome));
+      k.pontos = k.pontos.filter(p => !ehVertice(p.nome));
+      const z = Geo.zonaDe((k.poligonos[0]?.coords[0] || k.pontos[0] || parcKml[0]?.coords[0]).lon);
       const novo = S.view === 'novo';
       guardarForm();
       const alvo = novo ? (S.novoEstratos = S.novoEstratos || []) : S.projeto.estratos;
       const sel = k.poligonos.length > 1 ? prompt(`O KML tem ${k.poligonos.length} polígonos:\n${k.poligonos.map((p, i) => `${i + 1}. ${p.nome} (${fmt(areaKml(p, z), 2)} ha)`).join('\n')}\n\nQuais viram estratos? (ex.: 2,3,4 — vazio = todos)`, '') : '';
       if (sel === null) return;
       const idx = sel.trim() ? sel.split(/[,; ]+/).map(n => +n - 1).filter(i => k.poligonos[i]) : k.poligonos.map((_, i) => i);
-      idx.forEach(i => { const p = k.poligonos[i]; alvo.push({ nome: p.nome, areaHa: Math.round(areaKml(p, z) * 100) / 100, coords: p.coords }); });
+      let atualizados = 0;
+      idx.forEach(i => {
+        const p = k.poligonos[i], areaHa = Math.round(areaKml(p, z) * 100) / 100, ex = alvo.find(e => String(e.nome).trim().toLowerCase() === String(p.nome).trim().toLowerCase());
+        if (ex) { ex.coords = p.coords; ex.areaHa = areaHa; atualizados++; }      // talhão já existe: atualiza, não duplica
+        else alvo.push({ nome: p.nome, areaHa, coords: p.coords });
+      });
       if (novo) S.novoZona = z; else if (!S.projeto.zonaUTM) S.projeto.zonaUTM = z;
+      if (parcKml.length && !novo) await importarParcelasKML(parcKml);
       if (k.pontos.length && !novo) await importarPontosKML(k.pontos);
       if (!novo) await salvarProjeto();
-      if (idx.length) toast(`${idx.length} estrato(s) importado(s). Confira as áreas.`, 'ok'); render();
+      if (idx.length) toast(`${idx.length - atualizados ? `${idx.length - atualizados} estrato(s) novo(s)` : ''}${idx.length - atualizados && atualizados ? ', ' : ''}${atualizados ? `${atualizados} atualizado(s)` : ''}. Confira as áreas.`, 'ok'); render();
     }
     if (tipo === 'importar-gpx') {
       const w = Geo.lerGPX(txt); if (!w.length) return toast('Nenhum waypoint no GPX', 'erro');
@@ -1615,6 +1628,31 @@
       toast(`${w.length} pontos importados`, 'ok'); render();
     }
     if (tipo === 'importar-backup') await receberDados(txt);
+  }
+  /* Contornos de parcela do KML (polígono com o nome da parcela) viram os vértices da parcela de mesmo número.
+     Os vértices que o celular tinha gravado ficam guardados em pc.verticesCelular. */
+  async function importarParcelasKML(lista) {
+    const dig = s => { const m = String(s ?? '').match(/\d+/); return m ? +m[0] : null; };
+    const por = new Map(S.parcelas.filter(p => !p.censo).map(p => [dig(p.numero), p]));
+    const casam = lista.map(q => ({ q, pc: por.get(dig(q.nome)) })).filter(x => x.pc);
+    const semPar = lista.filter(q => !por.has(dig(q.nome)));
+    const comV = casam.filter(x => x.pc.vertices.length);
+    if (!casam.length) { toast(`O KML tem ${lista.length} contorno(s) de parcela, mas nenhum número bate com as parcelas deste inventário.`, 'aviso'); return; }
+    const ok = await simNao(`Parcelas desenhadas no KML (${lista.length})`,
+      `<p><b>${casam.length}</b> contorno(s) têm o mesmo número de uma parcela deste inventário. Usar esses contornos como os vértices das parcelas?</p>
+       ${comV.length ? `<p>As parcelas <b>${comV.map(x => esc(x.pc.numero)).join(', ')}</b> já têm vértices gravados pelo celular: serão <b>substituídos</b> pelos do KML (os do celular ficam guardados).</p>` : ''}
+       ${semPar.length ? `<p class="mudo">Sem parcela com o mesmo número no app: ${semPar.map(q => esc(q.nome)).join(', ')}.</p>` : ''}`,
+      { sim: 'USAR O KML', nao: 'NÃO', perigo: false });
+    if (!ok) return;
+    for (const { q, pc } of casam) {
+      let c = q.coords.filter(v => Number.isFinite(v.lat) && Number.isFinite(v.lon));
+      if (c.length > 1 && Math.abs(c[0].lat - c.at(-1).lat) < 1e-9 && Math.abs(c[0].lon - c.at(-1).lon) < 1e-9) c = c.slice(0, -1);
+      if (c.length < 3) continue;
+      if (pc.vertices.length && !pc.vertices.some(v => v.origem === 'kml')) pc.verticesCelular = pc.vertices;
+      pc.vertices = c.map((v, i) => ({ lat: v.lat, lon: v.lon, acc: null, n: 0, hora: '', nome: `V${i + 1}`, origem: 'kml' }));
+      await salvarParcela(pc);
+    }
+    toast(`${casam.length} parcela(s) com os vértices do KML`, 'ok');
   }
   /* Pontos do KML como parcelas planejadas. Ponto com o mesmo número de um planejado que já existe
      ATUALIZA a posição dele (não duplica); os planejados que não vieram no KML podem ser removidos. */
