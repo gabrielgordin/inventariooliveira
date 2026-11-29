@@ -1606,7 +1606,7 @@
       if (novo) S.novoZona = z; else if (!S.projeto.zonaUTM) S.projeto.zonaUTM = z;
       if (k.pontos.length && !novo) await importarPontosKML(k.pontos);
       if (!novo) await salvarProjeto();
-      toast(`${idx.length} estrato(s) importado(s). Confira as áreas.`, 'ok'); render();
+      if (idx.length) toast(`${idx.length} estrato(s) importado(s). Confira as áreas.`, 'ok'); render();
     }
     if (tipo === 'importar-gpx') {
       const w = Geo.lerGPX(txt); if (!w.length) return toast('Nenhum waypoint no GPX', 'erro');
@@ -1622,18 +1622,42 @@
     const dig = s => { const m = String(s ?? '').match(/\d+/); return m ? +m[0] : null; };
     const plan = S.pontos.filter(p => p.tipo === 'planejado'), porNum = new Map(plan.map(p => [dig(p.nome), p]));
     const iguais = lista.filter(p => dig(p.nome) != null && porNum.has(dig(p.nome))).length, novos = lista.length - iguais;
-    const sobra = plan.filter(p => !p.feito && !lista.some(q => dig(q.nome) != null && dig(q.nome) === dig(p.nome)));
-    if (!(await simNao(`Pontos do KML (${lista.length})`, `<p>Importar como parcelas planejadas?</p>
-      ${iguais ? `<p><b>${iguais}</b> já existe(m) com o mesmo número: a posição será <b>atualizada</b>, sem duplicar.</p>` : ''}
-      ${novos ? `<p><b>${novos}</b> novo(s).</p>` : ''}`, { sim: 'IMPORTAR', perigo: false }))) return;
-    for (const p of lista) {
-      const ex = dig(p.nome) != null ? porNum.get(dig(p.nome)) : null;
-      if (ex) { ex.lat = p.lat; ex.lon = p.lon; ex.plano = ex.plano || 'kml'; await salvarPonto(ex); }
-      else await salvarPonto({ id: uid(), projetoId: S.projeto.id, tipo: 'planejado', nome: p.nome, lat: p.lat, lon: p.lon, acc: null, hora: '', feito: false });
+    const repetidos = plan.length - new Set(plan.map(p => dig(p.nome) ?? p.id)).size;
+    const modo = await new Promise(res => {
+      const m = modal(`<h3>Pontos do KML (${lista.length})</h3>
+        <p>O inventário já tem <b>${plan.length}</b> ponto(s) planejado(s)${repetidos ? `, com <b>${repetidos}</b> número(s) repetido(s)` : ''}.</p>
+        <p><b>Substituir:</b> o plano passa a ser exatamente o do KML, um ponto por número. Quem já foi aberto como parcela continua ligado a ela.</p>
+        <p><b>Juntar:</b> atualiza a posição dos de mesmo número (${iguais}), acrescenta os novos (${novos}) e mantém os demais.</p>
+        <label class="check"><input type="checkbox" id="kml-medidas"> Os pontos do KML são parcelas já medidas</label>
+        <div class="botoes coluna"><button data-m="substituir">Substituir o plano pelo KML</button>
+        <button class="sec" data-m="juntar">Juntar com o plano atual</button><button class="sec" data-m="cancelar">Cancelar</button></div>`);
+      m.addEventListener('click', e => { const a = e.target.dataset.m; if (!a) return; const med = $('#kml-medidas', m).checked; m.remove(); res(a === 'cancelar' ? null : { a, med }); });
+    });
+    if (!modo) return;
+    // agrupa os planejados atuais por número: o primeiro fica (de preferência o já ligado a uma parcela), os outros saem
+    const grupos = new Map();
+    for (const p of plan) { const k = dig(p.nome) ?? p.id; (grupos.get(k) || grupos.set(k, []).get(k)).push(p); }
+    const apagar = async p => { await DB.apagar('pontos', p.id); S.pontos = S.pontos.filter(x => x.id !== p.id); };
+    const usados = new Set();
+    let atual = 0, novo = 0, removidos = 0;
+    for (const q of lista) {
+      const k = dig(q.nome), g = k != null ? grupos.get(k) : null;
+      if (g?.length) {
+        g.sort((a, b) => (b.parcelaId ? 2 : 0) + (b.feito ? 1 : 0) - (a.parcelaId ? 2 : 0) - (a.feito ? 1 : 0));
+        const fica = g[0]; fica.lat = q.lat; fica.lon = q.lon; fica.nome = q.nome; if (modo.med) fica.feito = true; await salvarPonto(fica);
+        for (const x of g.slice(1)) { await apagar(x); removidos++; }
+        usados.add(k); atual++;
+      } else {
+        await salvarPonto({ id: uid(), projetoId: S.projeto.id, tipo: 'planejado', nome: q.nome, lat: q.lat, lon: q.lon, acc: null, hora: '', feito: !!modo.med });
+        if (k != null) usados.add(k); novo++;
+      }
     }
-    if (sobra.length && await simNao('Planejados que não estão no KML', `<p>${sobra.length} parcela(s) planejada(s) ainda não medida(s) não aparecem no KML novo: ${sobra.slice(0, 12).map(p => esc(p.nome)).join(', ')}${sobra.length > 12 ? '…' : ''}.</p><p>Remover do plano?</p>`, { sim: 'REMOVER', nao: 'MANTER' }))
-      for (const p of sobra) { await DB.apagar('pontos', p.id); S.pontos = S.pontos.filter(x => x.id !== p.id); }
-    toast(`Pontos do KML: ${iguais} atualizado(s), ${novos} novo(s)${sobra.length ? '' : ''}`, 'ok');
+    for (const [k, g] of grupos) {
+      if (usados.has(k)) continue;
+      if (modo.a === 'substituir') for (const x of g) { await apagar(x); removidos++; }
+      else for (const x of g.slice(1)) { await apagar(x); removidos++; }      // juntar: só tira as cópias repetidas
+    }
+    toast(`Pontos do KML: ${atual} atualizado(s), ${novo} novo(s)${removidos ? `, ${removidos} removido(s)` : ''}`, 'ok');
   }
   // ----- enviar e receber entre aparelhos -----
   async function enviarInventario(id) {

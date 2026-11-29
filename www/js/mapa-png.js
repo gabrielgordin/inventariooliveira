@@ -24,8 +24,12 @@
     /* Ponto planejado de parcela já medida e desenhada pelos vértices não vai para a imagem:
        a parcela real aparece no lugar dele (senão parece marcação em duplicidade). */
     const dig = s => { const m = String(s ?? '').match(/\d+/); return m ? +m[0] : null; };
-    const desenhadas = new Set(parc.map(x => x.pc.id)), numDesenhados = new Set(parc.map(x => dig(x.pc.numero)).filter(n => n != null));
-    const substituido = p => p.tipo === 'planejado' && (desenhadas.has(p.parcelaId) || (p.feito || !p.parcelaId) && numDesenhados.has(dig(p.nome)));
+    // pelo vínculo (parcela aberta a partir do ponto) ou por estar a menos de 25 m do centro de uma parcela desenhada;
+    // não pelo número, porque com a numeração por aparelho a parcela 08 pode ter sido feita no ponto P06
+    const desenhadas = new Set(parc.map(x => x.pc.id));
+    const existe = new Set(parcelas.map(pc => pc.id));
+    const substituido = p => p.tipo === 'planejado' && (p.parcelaId && existe.has(p.parcelaId) ? desenhadas.has(p.parcelaId)
+      : (() => { const u = U(p); return parc.some(x => Geo.dist(u, x.c) < 25); })());
     const pts = pontos.filter(p => ok(p) && !substituido(p)).map(p => ({ p, u: U(p) }));
     const fts = (fotos || []).map(f => {
       let c = f; if (!ok(c) && f.pontoId) c = pontos.find(p => p.id === f.pontoId);
@@ -198,7 +202,7 @@
         if (t === 'planejado') {
           const feitos = L.filter(p => p.p.feito).length, falta = L.length - feitos;
           if (falta) { tri(cor); texto(`Parcela planejada não medida (${falta})`, lx + 60, ly, 25); ly += 46; }
-          if (feitos) { tri('#2e7d32'); texto(`Parcela medida sem vértices (${feitos})`, lx + 60, ly, 25); ly += 46; }
+          if (feitos) { tri('#2e7d32'); texto(`Parcela medida — posição do ponto (${feitos})`, lx + 60, ly, 25); ly += 46; }
           return;
         }
         g.beginPath(); g.arc(lx + 22, ly, 10, 0, 2 * Math.PI); g.fillStyle = cor; g.fill();
