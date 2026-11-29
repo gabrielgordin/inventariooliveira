@@ -365,6 +365,7 @@
         <label class="check"><input type="checkbox" id="pref-tela" ${S.telaAcesa ? 'checked' : ''}> Manter a tela acesa durante o lançamento da parcela (desligar economiza bateria; na navegação a tela fica sempre acesa)</label>
         <label class="check"><input type="checkbox" id="pref-sol" ${S.sol ? 'checked' : ''}> Modo sol forte (alto contraste e letra maior) — também no botão ☀ do topo</label>
         <p class="mudo" id="armazenamento"></p></details>
+      <p class="mudo rodape versao">Versão do app: <b>${esc(window.VERSAO_APP || 'de teste')}</b></p>
       <p class="mudo rodape">Os dados ficam só neste aparelho. Toque em 📤 para mandar o inventário a outro aparelho (ou guardar no Drive) ao fim de cada dia de campo. Quem recebe toca em 📥 Receber dados${Plataforma.nativo ? ', ou abre o arquivo com este app' : ''}.</p></section>`;
   }
   async function preencherHome() {
