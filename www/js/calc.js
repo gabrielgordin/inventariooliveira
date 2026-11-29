@@ -212,7 +212,8 @@
   // ---------- fitossociologia (cerrado) ----------
   /* parcelas: [{id, arvores:[{nome, c:{incluida,g,v}}]}] */
   function fitossociologia(parcelas, areaParcela) {
-    const np = parcelas.length, areaHa = np * areaParcela / 10000;
+    // área amostrada: soma das áreas reais quando alguma parcela tem tamanho diferente
+    const np = parcelas.length, areaHa = parcelas.reduce((s, p) => s + (p.area || areaParcela), 0) / 10000;
     const sp = new Map();
     parcelas.forEach(p => p.arvores.forEach(a => {
       if (!a.c.incluida) return;

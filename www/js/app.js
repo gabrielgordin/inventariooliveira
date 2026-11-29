@@ -56,6 +56,7 @@
   function paramsParcela(proj, pc) {
     const p = params(proj);
     if (proj.tipo !== 'eucalipto' && p.eqs) p.eq = p.eqs[fisionomiaDe(proj, pc)] || p.eq;
+    if (pc?.areaReal > 0) p.areaParcela = pc.areaReal;          // parcela com área diferente da padrão
     return p;
   }
   // Atualiza inventários criados antes das equações de 25/11/2026
@@ -142,11 +143,13 @@
     if (proj.censo) return calcularCenso(proj, parcelas);
     const p = params(proj), euc = proj.tipo === 'eucalipto';
     const usadas = parcelas.filter(x => !x.excluir).sort(ordNum);
-    const porParcela = usadas.map(pc => ({ pc, r: euc ? Calc.parcelaEucalipto(pc.arvores, p) : Calc.parcelaCerrado(pc.arvores, paramsParcela(proj, pc)), geo: geoParcela(proj, pc) }));
+    const porParcela = usadas.map(pc => ({ pc, area: paramsParcela(proj, pc).areaParcela, r: euc ? Calc.parcelaEucalipto(pc.arvores, paramsParcela(proj, pc)) : Calc.parcelaCerrado(pc.arvores, paramsParcela(proj, pc)), geo: geoParcela(proj, pc) }));
     const vha = x => euc ? x.r.ha[p.metodo] : x.r.ha.v;
     const areaHa = areaTotal(proj);
     const o = { prob: p.prob, areaHa, areaParcela: p.areaParcela, desvio: p.desvio, fpc: p.fpc, erroAdm: p.erroAdm, fatorEmp: p.fatorEmp };
-    const R = { porParcela, areaHa, p };
+    const somaArea = porParcela.reduce((s, x) => s + x.area, 0);
+    const R = { porParcela, areaHa, p, amostraHa: somaArea / 10000, areaMedia: porParcela.length ? somaArea / porParcela.length : p.areaParcela,
+      areasDiferentes: porParcela.filter(x => x.pc.areaReal > 0 && Math.abs(x.pc.areaReal - p.areaParcela) > 0.5) };
     R.est = Calc.estatistica(porParcela.map(vha), o);
     R.antigo = Calc.estatistica(porParcela.map(vha), { ...o, desvio: 'populacional', fpc: false });
     if (euc) {
@@ -154,11 +157,11 @@
       Object.keys(METODOS).forEach(k => { R.metodos[k] = Calc.estatistica(porParcela.map(x => x.r.ha[k]), o); });
       R.classes = Calc.classesDap(porParcela.flatMap(x => x.r.fustes.map(f => ({ dap: f.CAP / Math.PI, v: Calc.gDeCap(f.CAP) * f.hEst * p.fatorForma }))), 5);
     } else {
-      R.fito = Calc.fitossociologia(porParcela.map(x => ({ id: x.pc.id, arvores: x.r.arvores })), p.areaParcela);
+      R.fito = Calc.fitossociologia(porParcela.map(x => ({ id: x.pc.id, arvores: x.r.arvores, area: x.area })), p.areaParcela);
       const famDe = nome => Familias.de(cientifico(proj, nome));
       R.fito.forEach(s => { s.familia = famDe(s.nome); });
       R.familias = Calc.porFamilia(R.fito, famDe);
-      R.div = Calc.diversidade(porParcela.map(x => ({ id: x.pc.id, arvores: x.r.arvores })), p.areaParcela);
+      R.div = Calc.diversidade(porParcela.map(x => ({ id: x.pc.id, arvores: x.r.arvores })), R.areaMedia);
       R.classes = Calc.classesDap(porParcela.flatMap(x => x.r.arvores.filter(a => a.c.incluida).map(a => ({ dap: a.c.dap, v: a.c.v }))), 5);
     }
     if ((proj.estratos || []).length > 1) {
@@ -525,7 +528,7 @@
       const v = x ? R.vha(x) : null, n = euc ? x?.r.nFustes : x?.r.nIncluidas;
       const loc = g?.local ? (g.local.dentro ? '' : ` <span class="tag ruim">fora · ${fmt(g.local.d, 0)} m de ${esc(g.local.nome)}</span>`) : '';
       return `<button class="item parcela ${pc.excluir ? 'excluida' : ''}" data-a="parcela" data-id="${pc.id}">
-        <b>${esc(pc.numero)}</b><span>${esc(pc.estrato || 'sem estrato')}${loc}${pc.excluir ? ' <span class="tag">fora do cálculo</span>' : ''}</span>
+        <b>${esc(pc.numero)}</b><span>${esc(pc.estrato || 'sem estrato')}${loc}${pc.areaReal ? ` <span class="tag ruim">${fmt(pc.areaReal, 0)} m²</span>` : ''}${pc.excluir ? ' <span class="tag">fora do cálculo</span>' : ''}</span>
         <span class="num">${n ?? 0} ${euc ? 'fustes' : 'árv.'} · ${fmt(v, 1)} m³/ha ${pc.fechada ? '✓' : '<span class="tag">aberta</span>'}</span></button>`;
     }).join('');
     const plan = S.pontos.filter(p => p.tipo === 'planejado' && p.plano), feitas = plan.filter(p => p.feito).length;
@@ -542,7 +545,7 @@
   function telaParcela() {
     const pc = parcelaAtual(); if (!pc) return '';
     const proj = S.projeto, P = params(proj), euc = proj.tipo === 'eucalipto';
-    const r = euc ? Calc.parcelaEucalipto(pc.arvores, P) : Calc.parcelaCerrado(pc.arvores, paramsParcela(proj, pc));
+    const r = euc ? Calc.parcelaEucalipto(pc.arvores, paramsParcela(proj, pc)) : Calc.parcelaCerrado(pc.arvores, paramsParcela(proj, pc));
     const g = geoParcela(proj, pc);
     const nomEsp = [P.comprimento, P.largura];
     const ladosTxt = g?.lados?.length ? g.lados.map(l => fmt(l, 1)).join(' · ') : '';
@@ -553,6 +556,8 @@
     const vert = pc.censo ? '' : `<details class="cartao" ${pc.vertices.length < 4 && !pc.arvores.length ? 'open' : ''}><summary>Vértices GPS (${pc.vertices.length}) ${g?.area ? `· ${fmt(g.area, 0)} m²` : ''} ${loc}</summary>
       ${pc.vertices.map((v, i) => `<div class="vert"><span>V${i + 1}${v.gerado ? ' (gerado)' : ''}</span><span class="mudo">±${fmt(v.acc, 1)} m${v.disp != null ? ` · disp. ${fmt(v.disp, 1)} m` : ''} · ${v.n || 1} leit.</span><button class="mini sec" data-a="del-vertice" data-i="${i}">✕</button></div>`).join('')}
       ${ladosTxt ? `<p>Lados: ${ladosTxt} m${g.area ? ` · área ${fmt(g.area, 0)} m² <span class="tag ${areaOk ? 'bom' : 'ruim'}">${areaOk ? 'confere' : 'difere'} de ${P.areaParcela} m²</span>` : ''}</p>` : ''}
+      ${g?.area && !areaOk && pc.vertices.length >= 3 && Math.abs((pc.areaReal || 0) - g.area) > 0.5 ? `<p class="aviso">A área medida pelo GPS (${fmt(g.area, 0)} m²) difere da padrão. Se a parcela ficou mesmo menor ou maior, use a área real no cálculo. Se foi erro do GPS, marque os vértices de novo.</p>
+        <div class="linha-botoes"><button class="sec" data-a="usar-area-gps">Usar ${fmt(g.area, 0)} m² no cálculo</button></div>` : ''}
       <div class="linha-botoes"><button data-a="marcar-vertice">Marcar vértice ${pc.vertices.length + 1}</button>
       ${pc.vertices.length === 2 ? `<button class="sec" data-a="completar">Completar ${nomEsp[0]}×${nomEsp[1]}</button>` : ''}</div></details>`;
 
@@ -560,6 +565,12 @@
       : `<div class="cartao cab-parcela"><div class="grade2"><label>Nº<input id="p-num" value="${esc(pc.numero)}"></label>
       <label>Estrato<select id="p-estr"><option value="">—</option>${estrOpts}</select></label></div>
       <label>Observação<input id="p-obs" value="${esc(pc.obs || '')}" placeholder="ex.: ponto d'água a 20 m"></label>
+      <details class="area-real" ${pc.areaReal ? 'open' : ''}><summary>Área da parcela no cálculo: <b>${fmt(pc.areaReal || P.areaParcela, 0)} m²</b>${pc.areaReal ? ' <span class="tag ruim">diferente da padrão</span>' : ' (padrão)'}</summary>
+        <p class="mudo">Use quando a parcela ficou de tamanho diferente (barranco, estrada, divisa). Os valores por hectare dessa parcela passam a usar a área real.</p>
+        <div class="grade3"><label>Comprimento (m)<input id="p-comp" inputmode="decimal" value="${pc.medidas ? vIn(pc.medidas[0]) : ''}" placeholder="${vIn(P.comprimento)}"></label>
+        <label>Largura (m)<input id="p-larg" inputmode="decimal" value="${pc.medidas ? vIn(pc.medidas[1]) : ''}" placeholder="${vIn(P.largura)}"></label>
+        <label>ou área (m²)<input id="p-area" inputmode="decimal" value="${pc.areaReal && !pc.medidas ? vIn(pc.areaReal) : ''}" placeholder="${vIn(P.areaParcela)}"></label></div>
+        <div class="linha-botoes"><button class="sec" data-a="aplicar-area">Aplicar</button>${pc.areaReal ? '<button class="sec" data-a="area-padrao">Voltar à padrão</button>' : ''}</div></details>
       <div class="linha-fotos"><button class="sec mini" data-a="foto" data-tipo="parcela">📷 Foto da parcela</button>${miniaturas(S.fotos.filter(f => f.parcelaId === pc.id && !f.arvoreId))}</div></div>`;
 
     const resumo = pc.censo ? `<div class="resumo"><span><b>${r.nIncluidas}</b> árv. neste aparelho</span><span><b>${fmt(r.v, 2)}</b> m³</span><span><b>${pc.arvores.filter(a => !Number.isFinite(a.lat)).length}</b> sem GPS</span></div>`
@@ -1011,6 +1022,23 @@
         const a2 = pc.arvores.find(x => x.id === S.editando); if (!a2) break;
         const v = await posicaoArvore(a2, true); if (!v) break;
         Object.assign(a2, { lat: v.lat, lon: v.lon, acc: v.acc, hora: agora() }); await salvarParcela(pc); toast(`Posição da árvore nº ${a2.num} marcada (±${fmt(v.acc, 0)} m)`, 'ok'); render(); break;
+      }
+      case 'aplicar-area': {
+        const c = numIn($('#p-comp').value), l = numIn($('#p-larg').value), a = numIn($('#p-area').value);
+        let area = null, med = null;
+        if (c > 0 || l > 0) { const cc = c || proj.params.comprimento, ll = l || proj.params.largura; area = cc * ll; med = [cc, ll]; }
+        else if (a > 0) area = a;
+        if (!area) return toast('Informe as medidas reais ou a área', 'aviso');
+        const pad = proj.params.comprimento * proj.params.largura;
+        if (Math.abs(area - pad) < 0.5) { delete pc.areaReal; delete pc.medidas; } else { pc.areaReal = Math.round(area * 100) / 100; if (med) pc.medidas = med; else delete pc.medidas; }
+        await gravarCabecalho(); await salvarParcela(pc); render();
+        toast(pc.areaReal ? `Parcela ${esc(pc.numero)} calculada com ${fmt(pc.areaReal, 1)} m²` : 'Área padrão', 'ok'); break;
+      }
+      case 'area-padrao': delete pc.areaReal; delete pc.medidas; await gravarCabecalho(); await salvarParcela(pc); render(); toast('Parcela de volta à área padrão', 'ok'); break;
+      case 'usar-area-gps': {
+        const g2 = geoParcela(proj, pc); if (!g2?.area) break;
+        pc.areaReal = Math.round(g2.area * 100) / 100; delete pc.medidas; await gravarCabecalho(); await salvarParcela(pc); render();
+        toast(`Parcela ${esc(pc.numero)} calculada com a área do GPS: ${fmt(pc.areaReal, 0)} m²`, 'ok'); break;
       }
       case 'cancelar-edicao': S.editando = null; S.extras = []; S.campo = null; render(); break;
       case 'salvar-edicao': {

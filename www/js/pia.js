@@ -95,7 +95,7 @@
 
     if (!censo) {
       // ===== 5.2 inventário quali-quantitativo =====
-      const E = R.est, n = E.n, aP = Pm.areaParcela, amostraHa = n * aP / 10000, estr = R.estrat && !R.estrat.semErro ? R.estrat : null;
+      const E = R.est, n = E.n, aP = Pm.areaParcela, amostraHa = R.amostraHa ?? n * aP / 10000, estr = R.estrat && !R.estrat.semErro ? R.estrat : null;
       const fis = [...new Set(R.porParcela.map(x => App.fisionomiaDe(proj, x.pc)))];
       b.push(H2('5.2. Inventário florestal quali-quantitativo'));
       b.push(P(`Foi realizado inventário florestal por amostragem ${estr ? 'casual estratificada' : 'casual simples'}, com ${n} unidades amostrais retangulares de ${br(Pm.comprimento, 0)} m × ${br(Pm.largura, 0)} m (${br(aP, 0)} m²), localizadas dentro do perímetro da área requerida. Foram mensurados todos os indivíduos arbóreos com DAP igual ou superior a ${br(Pm.capMin / Math.PI, 1)} cm (CAP ≥ ${br(Pm.capMin, 1)} cm), identificados pelo número correspondente nas planilhas de campo, com registro do nome vulgar, do nome científico, da circunferência de cada fuste e da altura total. Os vértices das parcelas foram georreferenciados por GPS (SIRGAS 2000). [Descrever o material usado na demarcação das parcelas em campo.]`));
@@ -116,7 +116,7 @@
       b.push(H3('5.2.1.1.6. Método de estimativa da volumetria de tocos e raízes'));
       b.push(P(Number.isFinite(tocos) ? `Volume de tocos e raízes considerado: ${br(tocos, 2)} m³. [Descrever o método, conforme o parágrafo único do art. 17 da Resolução Conjunta SEMAD/IEF nº 3.102/2021.]` : '[Quando for o caso, descrever o método, conforme o parágrafo único do art. 17 da Resolução Conjunta SEMAD/IEF nº 3.102/2021.]'));
       b.push(H3('5.2.1.2. Cálculo e justificativas para o estabelecimento do quantitativo, tamanho e forma das unidades amostrais'));
-      b.push(P(`As unidades amostrais são retangulares, de ${br(aP, 0)} m², em número de ${n}, calculado conforme o item 5.2.1.1.2. [Justificar o tamanho e a forma.] As coordenadas abaixo são as do centro de cada parcela; as dos vértices estão no Anexo II.`));
+      b.push(P(`As unidades amostrais são retangulares, de ${br(aP, 0)} m², em número de ${n}, calculado conforme o item 5.2.1.1.2. [Justificar o tamanho e a forma.]${R.areasDiferentes?.length ? ` As parcelas ${R.areasDiferentes.map(x => `${x.pc.numero} (${br(x.area, 1)} m²)`).join(', ')} ficaram com área diferente da padrão, por restrição de campo; para elas, os valores por hectare foram calculados com a área real. [Descrever o motivo.]` : ''} As coordenadas abaixo são as do centro de cada parcela; as dos vértices estão no Anexo II.`));
       b.push(T('Parcelas e coordenadas UTM (Datum SIRGAS 2000)' + (z ? `, zona ${z}S` : '')));
       b.push(tabela(['Estrato (se for o caso)', 'Parcela', 'Coord. UTM X', 'Coord. UTM Y'],
         R.porParcela.map(x => [x.pc.estrato || '—', x.pc.numero, x.geo?.cu ? br(x.geo.cu.E, 0) : '—', x.geo?.cu ? br(x.geo.cu.N, 0) : '—']), [34, 18, 24, 24], { al: ['l', 'c', 'r', 'r'], sz: 17 }));
@@ -167,7 +167,7 @@
             String(rp.nIncluidas), br(rp.g, 4), br(rp.v, 4), br(rp.ha.arvores, 0), br(rp.ha.g, 3), br(rp.ha.v, 3)];
         }), [14, 9, 10, 9, 6, 10, 10, 9, 10, 13], { al: ['l', 'c', 'r', 'r', 'r', 'r', 'r', 'r', 'r', 'r'], sz: 14 }));
       b.push(H3('5.2.2.6.1. Dados estatísticos'));
-      const porParc = v => v == null ? null : v * aP / 10000;
+      const porParc = v => v == null ? null : v * (R.areaMedia || aP) / 10000;
       lista([...(estr ? [`Número de estratos: ${R.estrat.estratos.length}`, `Área de cada estrato: ${R.estrat.estratos.map(e => `${e.nome} — ${br(e.areaHa, 4)} ha`).join('; ')}`] : []),
         `Área total inventariada (ha): ${br(R.areaHa, 4)}`, `Intensidade amostral (número de parcelas amostradas): ${n}`, `Percentual da área amostrada: ${br(R.areaHa ? amostraHa / R.areaHa * 100 : null, 3)}%`,
         `Média volumétrica: ${br(E.media, 4)} m³/ha (${br(porParc(E.media), 4)} m³ por parcela)`, `Variância: ${br(E.variancia, 4)} (m³/ha)²`, `Desvio-padrão: ${br(E.desvio, 4)} m³/ha`,

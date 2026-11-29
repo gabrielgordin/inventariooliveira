@@ -85,12 +85,12 @@
     add('Dados', dados);
 
     // Parcelas
-    const cab = ['Parcela', 'Estrato', 'Situação', 'Nº vértices', 'Área GPS (m²)', 'Latitude centro', 'Longitude centro', 'E centro (m)', 'N centro (m)'];
+    const cab = ['Parcela', 'Estrato', 'Situação', 'Nº vértices', 'Área usada no cálculo (m²)', 'Área GPS (m²)', 'Latitude centro', 'Longitude centro', 'E centro (m)', 'N centro (m)'];
     const parc = [euc ? [...cab, 'Árvores/ha', 'Fustes/ha', 'Falhas', 'CAP médio', 'H média', 'H estimada média', 'R² regressão', 'G (m²/ha)',
       'Simplificada (m³/ha)', 'Padrão (m³/ha)', 'Árv. média H reg. (m³/ha)', 'Volume II (m³/ha)', 'Equação árv. média (m³/ha)', 'Equação por fuste (m³/ha)', 'Observação']
       : [...cab, 'Nº árvores', 'Excluídas (CAP < mín.)', 'N/ha', 'G (m²/ha)', 'V (m³/ha)', 'Observação']];
-    R.porParcela.forEach(({ pc, r: rp, geo }) => {
-      const base = [pc.numero, pc.estrato || '', pc.fechada ? 'fechada' : 'aberta', pc.vertices.length, geo?.area ? r(geo.area, 1) : '',
+    R.porParcela.forEach(({ pc, r: rp, geo, area }) => {
+      const base = [pc.numero, pc.estrato || '', pc.fechada ? 'fechada' : 'aberta', pc.vertices.length, r(area, 2), geo?.area ? r(geo.area, 1) : '',
         geo?.c ? r(geo.c.lat, 7) : '', geo?.c ? r(geo.c.lon, 7) : '', geo?.c ? r(geo.cu.E, 1) : '', geo?.c ? r(geo.cu.N, 1) : ''];
       parc.push(euc ? [...base, r(rp.ha.arvores, 1), r(rp.ha.fustes, 1), rp.nFalhas, r(rp.capMed, 2), r(rp.hMed, 2), r(rp.hEstMed, 2),
         rp.regressao ? r(rp.regressao.r2, 4) : '', r(rp.ha.g, 4), r(rp.ha.simplificada, 3), r(rp.ha.padrao, 3), r(rp.ha.arvMediaReg, 3), r(rp.ha.vol2, 3), r(rp.ha.eqMedia, 3), r(rp.ha.eqFuste, 3), pc.obs || '']

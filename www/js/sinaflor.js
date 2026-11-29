@@ -26,8 +26,8 @@
 
   // valores para a tela do SINAFLOR
   function dados(proj, R) {
-    const P = R.p, E = R.est, n = E.n, aP = P.areaParcela;
-    const amostraHa = n * aP / 10000;
+    const P = R.p, E = R.est, n = E.n, aP = R.areaMedia || P.areaParcela;
+    const amostraHa = R.amostraHa ?? n * aP / 10000;
     const porParc = k => k == null ? null : k * aP / 10000;            // m³/ha → m³/parcela
     const porParc2 = k => k == null ? null : k * (aP / 10000) ** 2;     // variâncias
     const estr = !!R.estrat && !R.estrat.semErro;
@@ -37,7 +37,7 @@
         ['Processo de Amostragem', estr ? 'Amostragem casual estratificada' : 'Amostragem casual simples'],
         ['Tipo de Inventário', 'Inventário florestal amostral'],
         ['Nível de Probabilidade', `${br(P.prob * 100, 0)}%`],
-        ['Forma da Parcela', `Retangular (${br(P.comprimento, 0)} m × ${br(P.largura, 0)} m = ${br(aP, 0)} m²)`],
+        ['Forma da Parcela', `Retangular (${br(P.comprimento, 0)} m × ${br(P.largura, 0)} m = ${br(P.areaParcela, 0)} m²)${R.areasDiferentes?.length ? `; parcelas com área real diferente: ${R.areasDiferentes.map(x => `${x.pc.numero} (${br(x.area, 1)} m²)`).join(', ')}` : ''}`],
         ['Área Total do Projeto (ha)', r(R.areaHa, 4)],
         ['Área da Amostra (ha)', r(amostraHa, 4)],
         ['Número de parcelas', n],
@@ -71,7 +71,7 @@
   // volume por espécie, extrapolado para a área total
   function porEspecie(proj, R) {
     const P = R.p, fat = P.fatorEmp ?? 1.5;
-    const amostraHa = R.est.n * P.areaParcela / 10000;
+    const amostraHa = R.amostraHa ?? R.est.n * P.areaParcela / 10000;
     if (proj.tipo === 'eucalipto') {
       const total = R.estrat && !R.estrat.semErro ? R.estrat.total : R.est.total;
       return [['Madeira em tora / lenha', 'Eucalyptus sp.', 'eucalipto', R.porParcela.reduce((s, x) => s + x.r.nFustes, 0), null, r(total, 4), r(total * fat, 4), '', '']];
