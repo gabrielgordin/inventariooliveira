@@ -245,3 +245,5 @@ ul.previa { margin: .4rem 0; padding-left: 1.1rem; } ul.previa li { margin: .2re
 .esp-linha { display: grid; grid-template-columns: 1fr; gap: .25rem; padding: .45rem 0; border-bottom: 1px solid var(--borda); }
 
 .area-real { margin-top: .4rem; } .area-real summary { cursor: pointer; }
+
+.nav-dist.velho { opacity: .45; }

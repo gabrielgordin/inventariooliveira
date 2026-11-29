@@ -21,7 +21,9 @@
         const r = await P.Geolocation.requestPermissions({ permissions: ['location'] });
         if (r.location !== 'granted') { aoErro('Permissão de localização negada'); return () => {}; }
       }
-      const id = await P.Geolocation.watchPosition({ enableHighAccuracy: true, maximumAge: 0, timeout: 60000, minimumUpdateInterval: 1000 }, (pos, err) => {
+      /* interval: sem ele o plugin pede leituras a cada `timeout` (60 s!) e o app só recebia posição nova
+         quando outro app (ex.: Alpine) pedia GPS mais rápido. Aqui: uma leitura por segundo. */
+      const id = await P.Geolocation.watchPosition({ enableHighAccuracy: true, maximumAge: 0, timeout: 30000, interval: 1000, minimumUpdateInterval: 500 }, (pos, err) => {
         if (err) { aoErro(err.message || String(err)); return; }
         if (pos) aoLer({ coords: pos.coords, timestamp: pos.timestamp || Date.now() });
       });

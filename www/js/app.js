@@ -187,17 +187,36 @@
      A marcação de ponto espera a precisão desejada, descarta leituras ruins e faz a média ponderada. */
   const GPS = {
     pos: null, erro: null, parar: null, ligando: false, leituras: [], temporario: 0, ativo: true,
+    ultima: 0, desde: 0, timerOff: null,
     async iniciar() {
+      clearTimeout(this.timerOff); this.timerOff = null;
       if (this.parar || this.ligando) return;
-      this.ligando = true;
-      this.parar = await Plataforma.iniciarGPS(p => {
+      this.ligando = true; this.desde = Date.now();
+      const parar = await Plataforma.iniciarGPS(p => {
+        this.ultima = Date.now();
         this.pos = p; this.erro = null; this.leituras.push(p); if (this.leituras.length > 900) this.leituras.shift(); chipGPS();
         if (S.view === 'projeto' && S.aba === 'mapa') Mapa.posicao();
         if (S.view === 'navegar') atualizarNav();
       }, msg => { this.erro = msg; chipGPS(); });
-      this.ligando = false; chipGPS();
+      this.ligando = false;
+      if (!gpsNecessario() && !this.timerOff) { parar(); chipGPS(); return; }   // a tela mudou enquanto ligava
+      this.parar = parar; chipGPS();
     },
-    desligar() { if (this.parar) { this.parar(); this.parar = null; } chipGPS(); },
+    desligar() { clearTimeout(this.timerOff); this.timerOff = null; if (this.parar) { this.parar(); this.parar = null; } chipGPS(); },
+    // ao sair de uma tela com GPS, espera um pouco antes de desligar: ir e voltar entre telas não reinicia o sinal
+    desligarDepois(ms = 120000) {
+      if (!this.parar || this.timerOff) return;
+      this.timerOff = setTimeout(() => { this.timerOff = null; if (!gpsNecessario()) this.desligar(); }, ms);
+    },
+    // vigia: se o GPS parou de mandar leituras (erro ou tempo esgotado no aparelho), religa sozinho
+    vigiar() {
+      if (!this.parar || this.ligando || this.timerOff) return;
+      const ref = Math.max(this.ultima, this.desde);
+      // depois de já ter recebido leituras, 12 s parado é travamento; sem nenhuma ainda, dá 45 s para o 1º sinal
+      const limite = this.ultima > this.desde ? 12000 : 45000;
+      if (Date.now() - ref > limite) { this.reinicios = (this.reinicios || 0) + 1; this.parar(); this.parar = null; this.iniciar(); }
+    },
+    idade() { return this.pos ? (Date.now() - (this.ultima || this.pos.timestamp)) / 1000 : null; },
     ligado() { return !!this.parar || this.ligando; },
     // liga por um tempo (foto, toque no selo do GPS) mesmo fora das telas que usam GPS
     ligarPor(ms) { this.temporario = Math.max(this.temporario, Date.now() + ms); ajustarGPS(); setTimeout(ajustarGPS, ms + 500); },
@@ -265,14 +284,16 @@
     if (S.view === 'parcela') { const pc = parcelaAtual(); return !pc || pc.vertices.length < 4 || S.gpsParcela; }
     return false;
   }
-  function ajustarGPS() { if (gpsNecessario()) GPS.iniciar(); else GPS.desligar(); }
+  function ajustarGPS() { if (gpsNecessario()) GPS.iniciar(); else if (GPS.ativo) GPS.desligarDepois(); else GPS.desligar(); }
+  setInterval(() => { GPS.vigiar(); chipGPS(); if (S.view === 'navegar') atualizarNav(); }, 1000);
   function chipGPS() {
     const c = $('#chip-gps'); if (!c) return;
     c.dataset.a = 'gps-chip';
     if (!GPS.ligado()) { c.textContent = 'GPS em pausa'; c.className = 'chip pausa'; c.title = 'Desligado para poupar bateria. Toque para ligar.'; return; }
     if (GPS.erro && !GPS.pos) { c.textContent = 'GPS: ' + GPS.erro; c.className = 'chip ruim'; return; }
     if (!GPS.pos) { c.textContent = 'GPS…'; c.className = 'chip'; return; }
-    const a = GPS.pos.coords.accuracy;
+    const a = GPS.pos.coords.accuracy, idade = GPS.idade();
+    if (idade > 10) { c.textContent = `GPS sem leitura há ${Math.round(idade)} s`; c.className = 'chip ruim'; return; }
     c.textContent = `GPS ±${fmt(a, a < 10 ? 1 : 0)} m`; c.className = 'chip ' + (a <= 5 ? 'bom' : a <= 15 ? 'medio' : 'ruim');
   }
 
@@ -1383,7 +1404,9 @@
     const rot = rumo == null ? az : az - rumo;
     $('#nav-g').setAttribute('transform', `rotate(${rot})`);
     $('#nav-norte').setAttribute('transform', `rotate(${rumo == null ? 0 : -rumo})`);
-    $('#nav-info').innerHTML = `Rumo <b>${fmt(az, 0)}° ${cardeal(az)}</b> · GPS ±${fmt(c.accuracy, 0)} m<br><span class="mudo">${rumo == null
+    const idade = GPS.idade(), velho = idade > 5;
+    d.classList.toggle('velho', velho);
+    $('#nav-info').innerHTML = `Rumo <b>${fmt(az, 0)}° ${cardeal(az)}</b> · GPS ±${fmt(c.accuracy, 0)} m${velho ? ` · <b class="ruim-txt">última leitura há ${Math.round(idade)} s, religando…</b>` : ''}<br><span class="mudo">${rumo == null
       ? 'Sem bússola: a seta mostra o rumo a partir do Norte (N no topo).' : `A seta aponta para o ponto (${fonte}).`}</span>`;
     const chegou = dist <= Math.max(8, c.accuracy || 0);
     $('#nav-chegou').hidden = !chegou; d.classList.toggle('perto', chegou);
@@ -1706,8 +1729,8 @@
     })) history.pushState(null, '');
     Plataforma.aoMudarEstado(async ativo => {
       GPS.ativo = ativo;
-      if (!ativo) { await gravarCabecalho().catch(() => {}); if (S.sujo) await backupAutomatico(); manterTela(false); GPS.desligar(); }
-      else { ajustarGPS(); if (S.view === 'parcela' || S.view === 'navegar') manterTela(true); }
+      if (!ativo) { await gravarCabecalho().catch(() => {}); if (S.sujo) await backupAutomatico(); manterTela(false); GPS.desligarDepois(60000); }
+      else { GPS.ultima = Math.max(GPS.ultima, Date.now() - 8000); ajustarGPS(); if (S.view === 'parcela' || S.view === 'navegar') manterTela(true); }
     });
     setInterval(() => { if (S.sujo) backupAutomatico(); }, 60 * 60 * 1000);
     Plataforma.aoAbrirArquivo((txt, err) => { if (err || txt == null) toast('Não consegui ler o arquivo. Use 📥 Receber dados na tela inicial.', 'erro'); else receberDados(txt).catch(e => toast('Erro: ' + esc(e.message), 'erro')); });   // de hora em hora, se houver dado novo
