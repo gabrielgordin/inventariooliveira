@@ -70,7 +70,8 @@
     const fis = [...new Set([proj.params?.fisionomia || 'cerrado', ...(proj.estratos || []).map(e => e.fisionomia).filter(Boolean)])].map(k => k === 'cerradao' ? 'Cerradão' : 'Cerrado');
     const tipo = proj.tipo === 'eucalipto' ? 'Reflorestamento (eucalipto)' : `Nativa (${fis.join(' e ')})`;
     const areaTot = estr.reduce((s, e) => s + (+e.areaHa || 0), 0) || +proj.areaHa || 0;
-    texto(`${tipo} · ${parcelas.length} parcela${parcelas.length === 1 ? '' : 's'}${areaTot ? ` · ${fmt(areaTot)} ha` : ''} · ${new Date().toLocaleDateString('pt-BR')}`, M, 118, 30, '#66705f');
+    const nArv = proj.censo ? pontos.filter(p => String(p.id || '').startsWith('arv-')).length : 0;
+    texto(`${proj.censo ? `Árvores isoladas (censo) · ${nArv} árvore${nArv === 1 ? '' : 's'} com GPS` : `${tipo} · ${parcelas.length} parcela${parcelas.length === 1 ? '' : 's'}`}${areaTot ? ` · ${fmt(areaTot)} ha` : ''} · ${new Date().toLocaleDateString('pt-BR')}`, M, 118, 30, '#66705f');
 
     // ---- moldura e grade UTM
     g.save(); g.beginPath(); g.rect(ox, oy, mapW, mapH); g.clip();
@@ -172,9 +173,11 @@
       });
       ly += 6;
     }
+    if (!proj.censo) {
     texto('Parcelas', lx, ly, 26, '#66705f', 700); ly += 42;
     g.beginPath(); g.arc(lx + 22, ly, rP, 0, 2 * Math.PI); g.fillStyle = '#e65100'; g.fill(); g.lineWidth = 4; g.strokeStyle = '#fff'; g.stroke();
     texto(`Parcela (${parc.length} com GPS)`, lx + 60, ly, 25); ly += 48;
+    }
     if (parc.some(p => p.v.length >= 3)) { g.fillStyle = 'rgba(239,108,0,.35)'; g.fillRect(lx, ly - 14, 44, 28); g.strokeStyle = '#e65100'; g.lineWidth = 3; g.strokeRect(lx, ly - 14, 44, 28); texto('Contorno pelos vértices', lx + 60, ly, 25); ly += 48; }
     if (parc.some(p => p.pc.excluir)) { g.beginPath(); g.arc(lx + 22, ly, rP, 0, 2 * Math.PI); g.fillStyle = '#9e9e9e'; g.fill(); texto('Fora do cálculo', lx + 60, ly, 25); ly += 48; }
     if (semGPS) { texto(`${semGPS} parcela${semGPS > 1 ? 's' : ''} sem GPS (não aparece${semGPS > 1 ? 'm' : ''})`, lx, ly, 22, '#b3261e'); ly += 40; }

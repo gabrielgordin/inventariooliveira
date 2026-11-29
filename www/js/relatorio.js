@@ -346,7 +346,13 @@
     b.push(P(`Datum SIRGAS 2000; projeção UTM, zona ${proj.zonaUTM || '—'}S.`));
     b.push(V.length ? tabela(['Parcela', 'Vértice', 'Latitude', 'Longitude', 'E (m)', 'N (m)', 'Precisão (m)'], V, [11, 15, 16, 16, 14, 16, 12], { al: ['c', 'l', 'r', 'r', 'r', 'r', 'r'], sz: 15 }) : P('[Sem vértices marcados no GPS.]'));
 
-    // ----- pacote -----
+    return pacote(b, { titulo: 'Relatório de inventário florestal — ' + proj.nome, cab: `Inventário florestal — ${proj.nome}`, autor: rel.responsavel });
+  }
+
+
+  // monta o .docx a partir dos blocos (parágrafos, tabelas, imagens) já gerados
+  function pacote(b, { titulo, cab, autor }) {
+    const rel = { responsavel: autor };
     const sect = `<w:sectPr><w:headerReference w:type="default" r:id="rIdCab"/><w:footerReference w:type="default" r:id="rIdRod"/><w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="1701" w:right="1134" w:bottom="1134" w:left="1701" w:header="709" w:footer="567" w:gutter="0"/></w:sectPr>`;
     const doc = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture"><w:body>${b.join('\n')}${sect}</w:body></w:document>`;
@@ -375,14 +381,14 @@ ${midias.map(m => `<Relationship Id="${m.rid}" Type="http://schemas.openxmlforma
     const agoraISO = new Date().toISOString().slice(0, 19) + 'Z';
     const core = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <cp:coreProperties xmlns:cp="http://schemas.openxmlformats.org/package/2006/metadata/core-properties" xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:dcterms="http://purl.org/dc/terms/" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
-<dc:title>${X('Relatório de inventário florestal — ' + proj.nome)}</dc:title><dc:creator>${X(rel.responsavel || 'Inventário Florestal')}</dc:creator>
+<dc:title>${X(titulo)}</dc:title><dc:creator>${X(rel.responsavel || 'Inventário Florestal')}</dc:creator>
 <dcterms:created xsi:type="dcterms:W3CDTF">${agoraISO}</dcterms:created><dcterms:modified xsi:type="dcterms:W3CDTF">${agoraISO}</dcterms:modified></cp:coreProperties>`;
     const app = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <Properties xmlns="http://schemas.openxmlformats.org/officeDocument/2006/extended-properties"><Application>Inventario Florestal</Application></Properties>`;
     const enc = s => new TextEncoder().encode(s);
     const C = XLSX.CFB, z = C.utils.cfb_new();
     [['[Content_Types].xml', tipos], ['_rels/.rels', raiz], ['docProps/core.xml', core], ['docProps/app.xml', app], ['word/document.xml', doc], ['word/_rels/document.xml.rels', rels],
-      ['word/styles.xml', ESTILOS], ['word/numbering.xml', NUMERACAO], ['word/header1.xml', cabecalho(`Inventário florestal — ${proj.nome}`)], ['word/footer1.xml', rodape()]]
+      ['word/styles.xml', ESTILOS], ['word/numbering.xml', NUMERACAO], ['word/header1.xml', cabecalho(cab)], ['word/footer1.xml', rodape()]]
       .forEach(([nome, txt]) => C.utils.cfb_add(z, '/' + nome, enc(txt)));
     midias.forEach(m => C.utils.cfb_add(z, '/word/media/' + m.nome, m.bytes));
     const out = C.write(z, { fileType: 'zip', type: 'array', compression: true });
@@ -412,5 +418,24 @@ ${midias.map(m => `<Relationship Id="${m.rid}" Type="http://schemas.openxmlforma
     return new Promise(res => cv.toBlob(res, 'image/png'));
   }
 
-  root.Relatorio = { gerar };
+  // gráfico de barras simples (distribuição diamétrica) em PNG
+  function barrasPNG(rotulos, valores, tituloX, tituloY) {
+    const W = 1400, H = 820, m = { l: 140, r: 40, t: 50, b: 150 }, cv = document.createElement('canvas'); cv.width = W; cv.height = H;
+    const g = cv.getContext('2d'), n = valores.length, vmax = Math.max(1, ...valores);
+    const passo = Math.pow(10, Math.floor(Math.log10(vmax))), topo = Math.ceil(vmax / passo) * passo;
+    const Y = v => H - m.b - v / topo * (H - m.t - m.b), bw = (W - m.l - m.r) / n;
+    g.fillStyle = '#fff'; g.fillRect(0, 0, W, H); g.font = '28px Arial'; g.strokeStyle = '#ddd'; g.lineWidth = 2;
+    for (let k = 0; k <= 5; k++) { const v = topo * k / 5; g.beginPath(); g.moveTo(m.l, Y(v)); g.lineTo(W - m.r, Y(v)); g.stroke(); g.fillStyle = '#333'; g.textAlign = 'right'; g.fillText(String(Math.round(v)), m.l - 12, Y(v) + 9); }
+    valores.forEach((v, i) => {
+      const x = m.l + i * bw + bw * 0.12, w = bw * 0.76; g.fillStyle = '#2e7d32'; g.fillRect(x, Y(v), w, H - m.b - Y(v));
+      g.fillStyle = '#1b3d20'; g.textAlign = 'center'; if (v) g.fillText(String(v), x + w / 2, Y(v) - 10);
+      g.fillStyle = '#333'; g.save(); g.translate(x + w / 2, H - m.b + 18); g.rotate(n > 8 ? -Math.PI / 5 : 0); g.textAlign = n > 8 ? 'right' : 'center'; g.fillText(rotulos[i], 0, n > 8 ? 10 : 22); g.restore();
+    });
+    g.strokeStyle = '#555'; g.beginPath(); g.moveTo(m.l, m.t); g.lineTo(m.l, H - m.b); g.lineTo(W - m.r, H - m.b); g.stroke();
+    g.fillStyle = '#333'; g.textAlign = 'center'; g.fillText(tituloX, (m.l + W - m.r) / 2, H - 22);
+    g.save(); g.translate(42, (m.t + H - m.b) / 2); g.rotate(-Math.PI / 2); g.fillText(tituloY, 0, 0); g.restore();
+    return new Promise(res => cv.toBlob(res, 'image/png'));
+  }
+
+  root.Relatorio = { gerar, docx: { X, br, run, runs, par, P, H1, H2, legenda, marcador, tabela, imagem, pacote, curvaPNG, barrasPNG, iniciar: () => { midias.length = 0; } } };
 })(window);

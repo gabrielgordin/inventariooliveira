@@ -30,6 +30,10 @@
       prob: 0.9, erroAdm: 0.1, fatorEmp: 1.5, desvio: 'amostral', fpc: true, metodo: 'padrao', usarHMedida: false, espacamento: '', segundosGPS: 10, versaoEq: 2 }
   };
 
+  // árvores isoladas (censo 100%): mesmas equações da nativa; GPS de cada árvore
+  PRESETS.isoladas = { ...PRESETS.cerrado, segundosArvore: 5 };
+  const GRUPOS_ECO = ['Pioneira', 'Secundária inicial', 'Secundária tardia', 'Clímax'];
+
   const S = { view: 'home', aba: 'parcelas', projeto: null, parcelas: [], pontos: [], fotos: [], parcelaId: null, editando: null, extras: [], equipe: '', mapa: null,
     sol: false, teclado: true, campo: null, sujo: false, alvoId: null };
 
@@ -88,7 +92,54 @@
   }
   const verticesOrdenados = (proj, pc) => { const g = geoParcela(proj, pc); return g ? g.ord : []; };
 
+  // ----- censo de árvores isoladas -----
+  // cada aparelho grava as suas árvores numa "parcela" própria do censo; os resultados juntam todas
+  const arvoresCenso = parcelas => parcelas.filter(p => p.censo).flatMap(pc => pc.arvores.map(t => ({ t, pc }))).sort((a, b) => (a.t.num || 0) - (b.t.num || 0));
+  const NAO_ESP = /^(morta|morto|arvore morta|seca|\(sem nome\)|sem nome)$/;
+  function calcularCenso(proj, parcelas) {
+    const p = params(proj), pp = paramsParcela(proj, { estrato: '' });
+    const arvores = arvoresCenso(parcelas).map(({ t, pc }) => {
+      const c = Calc.arvoreCerrado(t, pp);
+      c.baixa = c.H != null && c.H < 2;                    // TR: só entram árvores com H ≥ 2 m e DAP ≥ 5 cm
+      if (c.baixa) { c.incluida = false; c.v = 0; }
+      return { t, c, pc };
+    });
+    const inc = arvores.filter(x => x.c.incluida);
+    const famDe = nome => Familias.de(cientifico(proj, nome));
+    const m = new Map();
+    inc.forEach(({ t, c }) => { const k = (t.nome || '(sem nome)').trim(); if (!m.has(k)) m.set(k, { nome: k, N: 0, G: 0, V: 0 }); const e = m.get(k); e.N++; e.G += c.g; e.V += c.v; });
+    const especies = [...m.values()].map(e => ({ ...e, familia: famDe(e.nome) })).sort((a, b) => b.N - a.N || b.V - a.V);
+    const media = L => L.length ? L.reduce((a, b) => a + b, 0) / L.length : null;
+    const V = inc.reduce((a, x) => a + x.c.v, 0);
+    const C = { arvores, inc, n: inc.length, foraCriterio: arvores.length - inc.length, baixas: arvores.filter(x => x.c.baixa).length,
+      nEsp: especies.filter(e => !NAO_ESP.test(semAcento(e.nome))).length, especies,
+      dapMedio: media(inc.map(x => x.c.dap)), hMedia: media(inc.filter(x => x.c.H > 0).map(x => x.c.H)),
+      G: inc.reduce((a, x) => a + x.c.g, 0), V, st: V * (p.fatorEmp ?? 1.5),
+      semGPS: inc.filter(x => !Number.isFinite(x.t.lat)).length, semH: inc.filter(x => !(x.c.H > 0)).length };
+    C.classes = Calc.classesDap(inc.map(x => ({ dap: x.c.dap, v: x.c.v })), 5);
+    return { censo: C, porParcela: [], areaHa: areaTotal(proj), p, est: { n: 0, insuficiente: true }, antigo: { n: 0 }, vha: () => 0, classes: C.classes };
+  }
+  // próximo número de árvore do censo: o primeiro livre a partir do início deste aparelho
+  function proximoNumArvore() {
+    const usados = new Set(arvoresCenso(S.parcelas).map(x => x.t.num).filter(Boolean));
+    let n = S.inicioNum || 1; while (usados.has(n)) n++; return n;
+  }
+  async function parcelaCenso() {
+    const chave = 'censo:' + S.projeto.id; let id = await DB.config(chave);
+    let pc = id && S.parcelas.find(p => p.id === id && p.censo);
+    if (!pc) {
+      pc = { id: uid(), projetoId: S.projeto.id, numero: 'CENSO', censo: true, estrato: '', vertices: [], arvores: [], obs: '', criado: Date.now(), fechada: false, excluir: false };
+      await salvarParcela(pc); await DB.config(chave, pc.id);
+    }
+    return pc;
+  }
+  // árvores do censo como pontos, para o mapa, o KML e a imagem
+  const pontosCenso = (rotulo = 'num') => arvoresCenso(S.parcelas).filter(({ t }) => Number.isFinite(t.lat)).map(({ t }) => ({
+    id: 'arv-' + t.id, tipo: 'arvore', lat: t.lat, lon: t.lon, acc: t.acc,
+    nome: rotulo === 'num' ? String(t.num) : `${t.num} — ${t.nome}`, situacao: situacaoEspecie(t.nome), obs: `CAP ${[t.CAP, ...(t.fustesExtras || [])].join(' + ')} · H ${t.H ?? '—'}` }));
+
   function calcular(proj, parcelas) {
+    if (proj.censo) return calcularCenso(proj, parcelas);
     const p = params(proj), euc = proj.tipo === 'eucalipto';
     const usadas = parcelas.filter(x => !x.excluir).sort(ordNum);
     const porParcela = usadas.map(pc => ({ pc, r: euc ? Calc.parcelaEucalipto(pc.arvores, p) : Calc.parcelaCerrado(pc.arvores, paramsParcela(proj, pc)), geo: geoParcela(proj, pc) }));
@@ -253,7 +304,7 @@
   // ---------------- render ----------------
   function render() {
     const app = $('#app');
-    const titulo = S.view === 'home' ? 'Inventário Florestal' : S.view === 'novo' ? 'Novo inventário' : S.view === 'parcela' ? `Parcela ${esc(parcelaAtual()?.numero)}` : S.view === 'navegar' ? 'Ir até a parcela' : esc(S.projeto?.nome || 'Projeto');
+    const titulo = S.view === 'home' ? 'Inventário Florestal' : S.view === 'novo' ? 'Novo inventário' : S.view === 'parcela' ? (parcelaAtual()?.censo ? 'Censo de árvores' : `Parcela ${esc(parcelaAtual()?.numero)}`) : S.view === 'navegar' ? 'Ir até a parcela' : esc(S.projeto?.nome || 'Projeto');
     const voltar = S.view !== 'home' ? `<button class="voltar" data-a="voltar" aria-label="Voltar">‹</button>` : '';
     let corpo = '';
     if (S.view === 'home') corpo = telaHome();
@@ -303,7 +354,7 @@
       const bk = !alterado ? '' : env >= alterado ? `<span class="tag bom">backup enviado ${tempoAtras(env)}</span>`
         : `<span class="tag ruim">${env ? `backup enviado ${tempoAtras(env)} · há dados novos` : 'backup ainda não enviado'}</span>`;
       return `<div class="item-proj"><button class="item" data-a="abrir" data-id="${p.id}"><b>${esc(p.nome)}</b>
-        <span class="mudo">${p.tipo === 'eucalipto' ? 'Reflorestamento' : 'Cerrado'} · ${n} parcela${n === 1 ? '' : 's'} · ${new Date(p.atualizado || p.criado).toLocaleDateString('pt-BR')}</span>${bk}</button>
+        <span class="mudo">${p.censo ? 'Árvores isoladas' : p.tipo === 'eucalipto' ? 'Reflorestamento' : 'Cerrado'} · ${p.censo ? `${ps.filter(x => x.censo).reduce((s, x) => s + x.arvores.length, 0)} árvores` : `${n} parcela${n === 1 ? '' : 's'}`} · ${new Date(p.atualizado || p.criado).toLocaleDateString('pt-BR')}</span>${bk}</button>
         <button class="btn-lista" data-a="enviar-da-lista" data-id="${p.id}" aria-label="Enviar ${esc(p.nome)}" title="Enviar para outro aparelho">📤</button>
         <button class="lixeira" data-a="apagar-da-lista" data-id="${p.id}" aria-label="Apagar ${esc(p.nome)}" title="Apagar inventário">🗑</button></div>`;
     }).join('') : '<p class="mudo">Nenhum inventário ainda. Toque em "Novo inventário".</p>';
@@ -316,17 +367,18 @@
   // ----- configuração do projeto -----
   function telaConfig(novo) {
     const pr = novo ? { nome: S.novoRasc?.nome || '', tipo: S.novoTipo || 'cerrado', params: S.novoRasc?.params || PRESETS[S.novoTipo || 'cerrado'], estratos: S.novoEstratos || [], areaHa: S.novoRasc?.areaHa } : S.projeto;
-    const P = pr.params, euc = pr.tipo === 'eucalipto';
+    const P = pr.params, euc = pr.tipo === 'eucalipto', censo = novo ? S.novoTipo === 'isoladas' : !!pr.censo;
     const estr = (pr.estratos || []).map((e, i) => `<div class="estrato"><input data-estr="${i}" data-c="nome" value="${esc(e.nome)}">
       <input data-estr="${i}" data-c="areaHa" inputmode="decimal" value="${esc(String(e.areaHa).replace('.', ','))}"><span class="mudo">ha${e.coords ? ' · KML' : ''}</span>
       <button class="mini sec" data-a="del-estrato" data-i="${i}">✕</button>
       ${euc ? '' : `<select class="estr-fis" data-estr="${i}" data-c="fisionomia"><option value="">Fisionomia: a padrão</option>
         <option value="cerrado" ${e.fisionomia === 'cerrado' ? 'selected' : ''}>Cerrado</option><option value="cerradao" ${e.fisionomia === 'cerradao' ? 'selected' : ''}>Cerradão</option></select>`}</div>`).join('');
     return `<section class="form" id="form-config">
-      ${novo ? `<div class="seletor-tipo"><button class="${!euc ? 'ativo' : 'sec'}" data-a="tipo" data-t="cerrado">Nativa (cerrado / cerradão)</button><button class="${euc ? 'ativo' : 'sec'}" data-a="tipo" data-t="eucalipto">Reflorestamento (eucalipto)</button></div>` : ''}
+      ${novo ? `<div class="seletor-tipo tres"><button class="${!euc && !censo ? 'ativo' : 'sec'}" data-a="tipo" data-t="cerrado">Nativa em parcelas (cerrado / cerradão)</button><button class="${censo ? 'ativo' : 'sec'}" data-a="tipo" data-t="isoladas">Árvores isoladas (censo 100%)</button><button class="${euc ? 'ativo' : 'sec'}" data-a="tipo" data-t="eucalipto">Reflorestamento (eucalipto)</button></div>
+        ${censo ? '<p class="mudo">Sem parcelas: cada árvore é medida, numerada em sequência e georreferenciada (TR do IEF para corte de árvores isoladas e item 5.3 do PIA). Entram as árvores com DAP ≥ 5 cm (CAP ≥ 15,7 cm) e altura ≥ 2 m.</p>' : ''}` : ''}
       <label>Nome do inventário<input id="c-nome" value="${esc(pr.nome)}" placeholder="ex.: Faz. Bons Olhos"></label>
-      <div class="grade2"><label>Parcela: comprimento (m)<input id="c-comp" inputmode="decimal" value="${vIn(P.comprimento)}"></label>
-      <label>largura (m)<input id="c-larg" inputmode="decimal" value="${vIn(P.largura)}"></label></div>
+      ${censo ? '' : `<div class="grade2"><label>Parcela: comprimento (m)<input id="c-comp" inputmode="decimal" value="${vIn(P.comprimento)}"></label>
+      <label>largura (m)<input id="c-larg" inputmode="decimal" value="${vIn(P.largura)}"></label></div>`}
       ${euc ? `<div class="grade2"><label>Fator de forma<input id="c-ff" inputmode="decimal" value="${vIn(P.fatorForma)}"></label>
         <label>Espaçamento<input id="c-esp" value="${esc(P.espacamento)}"></label></div>
         <label>Método principal (o que aparece em destaque)<select id="c-met">${Object.entries(METODOS).map(([k, v]) => `<option value="${k}" ${P.metodo === k ? 'selected' : ''}>${v}</option>`).join('')}</select></label>
@@ -342,15 +394,15 @@
         ${['cerrado', 'cerradao'].map(k => { const q = (P.eqs || {})[k] || Calc.EQUACOES[k]; return `<p><b>${Calc.EQUACOES[k].nome}</b></p><div class="grade3">
           <label>b0<input id="c-${k}-b0" inputmode="decimal" value="${vIn(q.b0)}"></label><label>b1<input id="c-${k}-b1" inputmode="decimal" value="${vIn(q.b1)}"></label><label>b2<input id="c-${k}-b2" inputmode="decimal" value="${vIn(q.b2)}"></label></div>`; }).join('')}
         <button class="sec mini" data-a="eq-padrao">Voltar às equações da planilha</button></fieldset>`}
-      <fieldset><legend>Estatística</legend>
-        <div class="grade2"><label>Probabilidade (%)<input id="c-prob" inputmode="decimal" value="${vIn(P.prob * 100)}"></label>
-        <label>Erro admissível (%)<input id="c-erro" inputmode="decimal" value="${vIn(P.erroAdm * 100)}"></label>
+      <fieldset><legend>${censo ? 'Conversão e GPS' : 'Estatística'}</legend>
+        <div class="grade2">${censo ? `<label>GPS por árvore: segundos de média (0 = leitura do momento)<input id="c-segarv" inputmode="numeric" value="${P.segundosArvore ?? 5}"></label>` : `<label>Probabilidade (%)<input id="c-prob" inputmode="decimal" value="${vIn(P.prob * 100)}"></label>
+        <label>Erro admissível (%)<input id="c-erro" inputmode="decimal" value="${vIn(P.erroAdm * 100)}"></label>`}
         <label>Estéreo por m³<input id="c-emp" inputmode="decimal" value="${vIn(P.fatorEmp)}"></label>
         <label>GPS: segundos de média<input id="c-seg" inputmode="numeric" value="${P.segundosGPS ?? 10}"></label>
         <label>GPS: precisão desejada (m)<input id="c-alvo" inputmode="decimal" value="${vIn(P.precisaoAlvo ?? 5)}"></label>
         <label>GPS: espera máxima (s)<input id="c-espera" inputmode="numeric" value="${P.esperaMaxGPS ?? 60}"></label></div>
-        <label>Desvio padrão<select id="c-desv"><option value="amostral" ${P.desvio !== 'populacional' ? 'selected' : ''}>Amostral (n−1)</option><option value="populacional" ${P.desvio === 'populacional' ? 'selected' : ''}>Populacional (como na planilha antiga de eucalipto)</option></select></label>
-        <label class="check"><input type="checkbox" id="c-fpc" ${P.fpc ? 'checked' : ''}> Correção de população finita</label></fieldset>
+        ${censo ? '' : `<label>Desvio padrão<select id="c-desv"><option value="amostral" ${P.desvio !== 'populacional' ? 'selected' : ''}>Amostral (n−1)</option><option value="populacional" ${P.desvio === 'populacional' ? 'selected' : ''}>Populacional (como na planilha antiga de eucalipto)</option></select></label>
+        <label class="check"><input type="checkbox" id="c-fpc" ${P.fpc ? 'checked' : ''}> Correção de população finita</label>`}</fieldset>
       <fieldset><legend>Estratos / áreas</legend>
         <p class="mudo">Importe o KML das áreas: cada polígono vira um estrato, com a área calculada, e o app passa a saber em que área cada parcela está.</p>
         <div id="estratos">${estr || '<p class="mudo">Sem estratos.</p>'}</div>
@@ -358,21 +410,43 @@
         <label class="botao sec">Importar KML<input type="file" accept=".kml,application/vnd.google-earth.kml+xml" data-a="importar-kml" hidden></label></div>
         ${!(pr.estratos || []).length ? `<label>Área total (ha), se não houver estratos<input id="c-area" inputmode="decimal" value="${esc(String(pr.areaHa ?? '').replace('.', ','))}"></label>` : ''}
       </fieldset>
+      ${novo || euc ? '' : especiesCampos(pr)}
       ${novo ? '' : relatorioCampos(pr)}
       <button data-a="${novo ? 'criar' : 'salvar-config'}">${novo ? 'Criar inventário' : 'Salvar configuração'}</button>
       ${novo ? '' : `<button class="perigo" data-a="apagar-projeto">Apagar este inventário</button>`}
     </section>`;
   }
+  // espécies lançadas neste inventário: nome científico (corrigível) e grupo ecológico, que o PIA pede
+  function especiesCampos(pr) {
+    const nomes = new Map();
+    S.parcelas.forEach(pc => pc.arvores.forEach(a => { if (a.nome) nomes.set(chaveEsp(a.nome), a.nome.trim()); }));
+    (pr.especies || []).forEach(e => { if (!nomes.has(chaveEsp(e[0]))) nomes.set(chaveEsp(e[0]), e[0]); });
+    const L = [...nomes.values()].sort((a, b) => a.localeCompare(b, 'pt-BR'));
+    if (!L.length) return '';
+    return `<details class="cartao" id="esp-lista"><summary>Espécies: nome científico e grupo ecológico (${L.length})</summary>
+      <p class="mudo">O nome científico decide a família e a conferência com as listas de ameaçadas e imunes. O grupo ecológico vai para a composição florística do PIA.</p>
+      ${L.map(n => { const g = grupoEco(pr, n); return `<div class="esp-linha" data-esp="${esc(n)}"><b>${esc(n)}</b>
+        <input class="esp-cien" value="${esc(cientifico(pr, n).replace(/\s*\(conferir\)/, ''))}" placeholder="nome científico">
+        <select class="esp-grp"><option value="">Grupo ecológico…</option>${GRUPOS_ECO.map(x => `<option ${g === x ? 'selected' : ''}>${x}</option>`).join('')}</select></div>`; }).join('')}</details>`;
+  }
+  const grupoEco = (proj, nome) => ((proj?.especies || []).find(e => chaveEsp(e[0]) === chaveEsp(nome)) || [])[2] || '';
+
   // dados que só o relatório em Word usa
   const CAMPOS_REL = [['propriedade', 'Imóvel (fazenda, sítio)'], ['municipio', 'Município / UF'], ['requerente', 'Requerente ou proprietário'], ['documento', 'CPF / CNPJ (opcional)'],
     ['responsavel', 'Responsável técnico'], ['formacao', 'Formação (ex.: Engenheiro Florestal)'], ['registro', 'Registro no conselho (ex.: CREA-MG 00000/D)'], ['art', 'Nº da ART'],
-    ['local', 'Cidade da assinatura'], ['finalidade', 'Finalidade do inventário'], ['fonteEquacoes', 'Fonte das equações de volume (referência bibliográfica)']];
+    ['local', 'Cidade da assinatura'], ['finalidade', 'Finalidade do inventário'], ['fonteEquacoes', 'Fonte das equações de volume (referência bibliográfica)'],
+    // campos que só o PIA pede (TR do IEF)
+    ['proprietario', 'PIA: proprietário do imóvel, se não for o requerente'], ['docProprietario', 'PIA: CPF/CNPJ do proprietário'],
+    ['empreendimento', 'PIA: nome do empreendimento (se houver)'], ['car', 'PIA: nº do recibo do CAR'], ['atividades', 'PIA: atividades do empreendimento (DN COPAM 217/2017)'],
+    ['cpfResp', 'PIA: CPF do responsável técnico'], ['email', 'PIA: e-mail do responsável técnico'], ['telefone', 'PIA: telefone do responsável técnico'], ['ctf', 'PIA: CTF/AIDA do responsável técnico'],
+    ['bioma', 'PIA: bioma (Cerrado, Mata Atlântica ou Caatinga)'], ['fatorMDC', 'PIA: fator de conversão m³ → MDC (se houver)'], ['tocos', 'PIA: volume de tocos e raízes (m³), se houver']];
   function relatorioCampos(pr) {
     const R = pr.relatorio || {};
-    const ph = { finalidade: pr.tipo === 'eucalipto' ? 'estimar o volume de madeira do povoamento…' : 'subsidiar o pedido de autorização para supressão…', fonteEquacoes: 'deixe em branco para completar no Word' };
+    const ph = { finalidade: pr.tipo === 'eucalipto' ? 'estimar o volume de madeira do povoamento…' : 'subsidiar o pedido de autorização para supressão…', fonteEquacoes: 'ex.: Scolforo et al. (2008), IF/MG — Cerrado', bioma: 'Cerrado' };
+    const campos = CAMPOS_REL.filter(([k]) => pr.tipo !== 'eucalipto' || !k.match(/^(proprietario|docProprietario|empreendimento|car|atividades|cpfResp|email|telefone|ctf|bioma|fatorMDC|tocos)$/));
     return `<details class="cartao"><summary>Dados do relatório (Word)</summary>
       <p class="mudo">Vão para a identificação e a assinatura do relatório técnico. O que ficar em branco sai marcado em amarelo no Word, para completar.</p>
-      ${CAMPOS_REL.map(([k, t]) => `<label>${t}<input id="r-${k}" value="${esc(R[k] || '')}" placeholder="${esc(ph[k] || '')}"></label>`).join('')}</details>`;
+      ${campos.map(([k, t]) => `<label>${t}<input id="r-${k}" value="${esc(R[k] || '')}" placeholder="${esc(ph[k] || '')}"></label>`).join('')}</details>`;
   }
   function lerConfig(base) {
     const g = id => $('#' + id), n = id => numIn(g(id)?.value);
@@ -387,19 +461,31 @@
       P.eq = { ...P.eqs[P.fisionomia] };
     }
     P.prob = (n('c-prob') ?? 90) / 100; P.erroAdm = (n('c-erro') ?? 10) / 100; P.fatorEmp = n('c-emp') ?? 1.5; P.segundosGPS = n('c-seg') ?? 10; P.precisaoAlvo = n('c-alvo') ?? 5; P.esperaMaxGPS = n('c-espera') ?? 60;
-    P.desvio = g('c-desv').value; P.fpc = g('c-fpc').checked;
+    if (g('c-desv')) { P.desvio = g('c-desv').value; P.fpc = g('c-fpc').checked; }
+    if (g('c-segarv')) P.segundosArvore = n('c-segarv') ?? 5;
     document.querySelectorAll('[data-estr]').forEach(inp => {
       const e = base.estratos[+inp.dataset.estr]; if (!e) return;
       if (inp.dataset.c === 'nome') e.nome = inp.value.trim(); else if (inp.dataset.c === 'fisionomia') e.fisionomia = inp.value; else e.areaHa = numIn(inp.value) ?? 0;
     });
     const out = { nome: g('c-nome').value.trim(), params: P, areaHa: g('c-area') ? numIn(g('c-area').value) : base.areaHa };
-    if (g('r-propriedade')) { out.relatorio = { ...(base.relatorio || {}) }; CAMPOS_REL.forEach(([k]) => { out.relatorio[k] = g('r-' + k).value.trim(); }); }
+    if (g('esp-lista')) {
+      const L = [...(base.especies || [])];
+      document.querySelectorAll('[data-esp]').forEach(row => {
+        const pop = row.dataset.esp, cien = row.querySelector('.esp-cien').value.trim(), grp = row.querySelector('.esp-grp').value;
+        const i = L.findIndex(e => chaveEsp(e[0]) === chaveEsp(pop));
+        const base0 = cientifico(base, pop).replace(/\s*\(conferir\)/, '');
+        if (i >= 0) L[i] = [L[i][0], cien, grp];
+        else if (cien !== base0 || grp) L.push([pop, cien, grp]);
+      });
+      out.especies = L;
+    }
+    if (g('r-propriedade')) { out.relatorio = { ...(base.relatorio || {}) }; CAMPOS_REL.forEach(([k]) => { if (g('r-' + k)) out.relatorio[k] = g('r-' + k).value.trim(); }); }
     return out;
   }
 
   // ----- projeto -----
   function telaProjeto() {
-    const abas = [['parcelas', 'Parcelas'], ['resultados', 'Resultados'], ['pontos', 'Pontos'], ['mapa', 'Mapa'], ['exportar', 'Exportar'], ['config', '⚙ Ajustes']];
+    const abas = [['parcelas', S.projeto.censo ? 'Árvores' : 'Parcelas'], ['resultados', 'Resultados'], ['pontos', 'Pontos'], ['mapa', 'Mapa'], ['exportar', 'Exportar'], ['config', '⚙ Ajustes']];
     const nav = `<nav class="abas">${abas.map(([k, v]) => `<button class="${S.aba === k ? 'ativa' : ''}" data-a="aba" data-k="${k}">${v}</button>`).join('')}</nav>`;
     let c = '';
     if (S.aba === 'parcelas') c = abaParcelas();
@@ -419,7 +505,19 @@
       <div><span class="mudo">${E.atende ? 'Atende' : 'Faltam ~'}</span><b>${E.atende ? '✓' : E.faltam}</b><span class="mudo">${E.atende ? `${E.n} parcelas` : `parcelas (de ${E.parcelasNecessarias})`}</span></div></div>`;
   }
 
+  function abaCenso() {
+    const C = calcular(S.projeto, S.parcelas).censo;
+    return `<div class="cartao"><h3>Censo de árvores isoladas</h3>
+      <div class="grade-res"><div><small>Árvores medidas</small><b>${C.n}</b></div><div><small>Espécies</small><b>${C.nEsp}</b></div><div><small>Volume</small><b>${fmt(C.V, 2)} m³</b></div>
+      <div><small>DAP médio</small><b>${C.dapMedio != null ? fmt(C.dapMedio, 1) + ' cm' : '—'}</b></div><div><small>H média</small><b>${C.hMedia != null ? fmt(C.hMedia, 1) + ' m' : '—'}</b></div><div><small>Estéreo</small><b>${fmt(C.st, 2)} st</b></div></div>
+      ${C.semGPS ? `<p class="aviso">${C.semGPS} árvore(s) sem coordenada: abra a árvore e toque em 📍.</p>` : ''}${C.semH ? `<p class="aviso">${C.semH} árvore(s) sem altura: volume zero até lançar H.</p>` : ''}
+      ${C.foraCriterio ? `<p class="mudo">${C.foraCriterio} registro(s) fora do critério do TR (DAP &lt; 5 cm ou H &lt; 2 m) ficam na planilha, mas fora dos totais.</p>` : ''}
+      <button class="largo" data-a="abrir-censo">🌳 Lançar árvores&nbsp;<small>(próxima: nº ${proximoNumArvore()})</small></button></div>
+      <div class="cartao"><h3>Espécies</h3><div class="rolagem"><table class="tab"><tr><th>Espécie</th><th>N</th><th>V (m³)</th></tr>
+      ${C.especies.map(e => `<tr><td>${esc(e.nome)}${imune(e.nome) ? ' <span class="tag ruim">imune</span>' : ''}${tagAmeaca(e.nome)}<br><small class="mudo">${esc(cientifico(S.projeto, e.nome).replace(/\s*\(conferir\)/, '') || '—')}${e.familia ? ' · ' + esc(e.familia) : ''}</small></td><td>${e.N}</td><td>${fmt(e.V, 3)}</td></tr>`).join('') || '<tr><td colspan="3" class="mudo">Nenhuma árvore ainda.</td></tr>'}</table></div></div>`;
+  }
   function abaParcelas() {
+    if (S.projeto.censo) return abaCenso();
     const R = calcular(S.projeto, S.parcelas);
     const euc = S.projeto.tipo === 'eucalipto';
     const linhas = S.parcelas.map(pc => {
@@ -452,18 +550,20 @@
     const loc = g?.local ? (g.local.dentro ? `<span class="tag bom">dentro de ${esc(g.local.nome)}</span>` : `<span class="tag ruim">FORA dos polígonos — ${fmt(g.local.d, 0)} m de ${esc(g.local.nome)}</span>`) : '';
     const estrOpts = (proj.estratos || []).map(e => `<option ${pc.estrato === e.nome ? 'selected' : ''}>${esc(e.nome)}</option>`).join('');
 
-    const vert = `<details class="cartao" ${pc.vertices.length < 4 && !pc.arvores.length ? 'open' : ''}><summary>Vértices GPS (${pc.vertices.length}) ${g?.area ? `· ${fmt(g.area, 0)} m²` : ''} ${loc}</summary>
+    const vert = pc.censo ? '' : `<details class="cartao" ${pc.vertices.length < 4 && !pc.arvores.length ? 'open' : ''}><summary>Vértices GPS (${pc.vertices.length}) ${g?.area ? `· ${fmt(g.area, 0)} m²` : ''} ${loc}</summary>
       ${pc.vertices.map((v, i) => `<div class="vert"><span>V${i + 1}${v.gerado ? ' (gerado)' : ''}</span><span class="mudo">±${fmt(v.acc, 1)} m${v.disp != null ? ` · disp. ${fmt(v.disp, 1)} m` : ''} · ${v.n || 1} leit.</span><button class="mini sec" data-a="del-vertice" data-i="${i}">✕</button></div>`).join('')}
       ${ladosTxt ? `<p>Lados: ${ladosTxt} m${g.area ? ` · área ${fmt(g.area, 0)} m² <span class="tag ${areaOk ? 'bom' : 'ruim'}">${areaOk ? 'confere' : 'difere'} de ${P.areaParcela} m²</span>` : ''}</p>` : ''}
       <div class="linha-botoes"><button data-a="marcar-vertice">Marcar vértice ${pc.vertices.length + 1}</button>
       ${pc.vertices.length === 2 ? `<button class="sec" data-a="completar">Completar ${nomEsp[0]}×${nomEsp[1]}</button>` : ''}</div></details>`;
 
-    const cab = `<div class="cartao cab-parcela"><div class="grade2"><label>Nº<input id="p-num" value="${esc(pc.numero)}"></label>
+    const cab = pc.censo ? `<div class="cartao cab-parcela"><b>Censo de árvores isoladas</b><p class="mudo">Próxima árvore: <b>nº ${proximoNumArvore()}</b>. Ao gravar, o app marca a posição dela no GPS${(P.segundosArvore ?? 5) > 0 ? ` (média de ${P.segundosArvore ?? 5} s)` : ''}: fique junto ao tronco. Plaqueie a árvore com o número.</p></div>`
+      : `<div class="cartao cab-parcela"><div class="grade2"><label>Nº<input id="p-num" value="${esc(pc.numero)}"></label>
       <label>Estrato<select id="p-estr"><option value="">—</option>${estrOpts}</select></label></div>
       <label>Observação<input id="p-obs" value="${esc(pc.obs || '')}" placeholder="ex.: ponto d'água a 20 m"></label>
       <div class="linha-fotos"><button class="sec mini" data-a="foto" data-tipo="parcela">📷 Foto da parcela</button>${miniaturas(S.fotos.filter(f => f.parcelaId === pc.id && !f.arvoreId))}</div></div>`;
 
-    const resumo = euc
+    const resumo = pc.censo ? `<div class="resumo"><span><b>${r.nIncluidas}</b> árv. neste aparelho</span><span><b>${fmt(r.v, 2)}</b> m³</span><span><b>${pc.arvores.filter(a => !Number.isFinite(a.lat)).length}</b> sem GPS</span></div>`
+      : euc
       ? `<div class="resumo"><span><b>${r.nArvores}</b> árv.</span><span><b>${r.nFustes}</b> fustes</span><span><b>${r.nFalhas}</b> falhas</span><span><b>${r.nComH}</b> c/ H</span><span><b>${fmt(r.ha[P.metodo], 1)}</b> m³/ha</span></div>
         ${r.nFustes >= 5 && r.nComH < 5 ? `<p class="aviso">Só ${r.nComH} alturas medidas: a regressão precisa de pelo menos 5 (de preferência 10 ou mais) bem distribuídas nos diâmetros.</p>` : ''}
         ${r.regressao ? `<p class="mudo">ln(H) = ${fmt(r.regressao.b0, 4)} ${r.regressao.b1 < 0 ? '−' : '+'} ${fmt(Math.abs(r.regressao.b1), 4)}/DAP · R² ${fmt(r.regressao.r2, 3)}</p>` : ''}`
@@ -483,14 +583,14 @@
         <div class="grade2"><label><span class="rot-h">H (m)<button type="button" class="ico" data-a="hipsometro" title="Medir a altura com o celular">📐</button></span><input id="e-h"${usaTeclado() ? ' readonly inputmode="none" data-tecl' : ' inputmode="decimal"'} enterkeyhint="next" value="${esc(edA?.H ?? '')}"></label>
         <label>CAP (cm)<input id="e-cap"${usaTeclado() ? ' readonly inputmode="none" data-tecl' : ' inputmode="decimal"'} enterkeyhint="done" value="${esc(edA?.CAP ?? '')}"></label></div>
         <div id="extras">${S.extras.map((v, i) => `<label class="extra">CAP fuste ${i + 2}<input id="e-x${i}" data-extra="${i}"${usaTeclado() ? ' readonly inputmode="none" data-tecl' : ' inputmode="decimal"'} value="${esc(v ?? '')}"></label>`).join('')}</div>
-        <div class="linha-botoes ${edA ? '' : 'acoes-form'}">${edA ? `<button data-a="salvar-edicao">Salvar alteração</button><button class="sec" data-a="cancelar-edicao">Cancelar</button><button class="perigo" data-a="del-arvore">Excluir</button>`
+        <div class="linha-botoes ${edA ? '' : 'acoes-form'}">${edA ? `<button data-a="salvar-edicao">Salvar alteração</button><button class="sec" data-a="cancelar-edicao">Cancelar</button>${pc.censo ? '<button class="sec" data-a="gps-arvore">📍 Posição de novo</button>' : ''}<button class="perigo" data-a="del-arvore">Excluir</button>`
         : `<button data-a="add-cerrado">Gravar árvore</button>`}<button class="sec" data-a="add-extra">+ Fuste</button></div>${edA ? fotosArvoreHTML(edA) : extrasForm(pc)}</div>`;
 
     const lista = euc ? listaEuc(pc, r) : listaCerrado(pc, r, P);
     return `${cab}${vert}${resumo}${form}<div class="lista arvores">${lista}</div>
-      <div class="linha-botoes fim"><button class="${pc.fechada ? 'sec' : ''}" data-a="fechar-parcela">${pc.fechada ? 'Reabrir parcela' : 'Fechar parcela'}</button>
+      ${pc.censo ? '' : `<div class="linha-botoes fim"><button class="${pc.fechada ? 'sec' : ''}" data-a="fechar-parcela">${pc.fechada ? 'Reabrir parcela' : 'Fechar parcela'}</button>
       <button class="sec" data-a="excluir-calculo">${pc.excluir ? 'Voltar ao cálculo' : 'Tirar do cálculo'}</button>
-      <button class="perigo" data-a="apagar-parcela">Apagar parcela</button></div>${usaTeclado() ? tecladoHTML(euc, !!edA, pc) : ''}`;
+      <button class="perigo" data-a="apagar-parcela">Apagar parcela</button></div>`}${usaTeclado() ? tecladoHTML(euc, !!edA, pc) : ''}`;
   }
   // voz e desfazer (fora do teclado do app)
   const extrasForm = pc => `<div class="linha-botoes acoes-form extras-form"><button class="sec" data-a="voz">🎤 Falar</button>${pc.arvores.length ? `<button class="sec" data-a="desfazer">↶ Desfazer último</button>` : ''}</div>`;
@@ -544,8 +644,9 @@
   function listaCerrado(pc, r, P) {
     return [...pc.arvores].map((a, i) => ({ a, i })).reverse().map(({ a, i }) => {
       const c = r.arvores[i].c, al = Calc.alertasArvore(a, pc.arvores[i - 1], P, 'cerrado'), im = imune(a.nome);
-      return `<button class="item arv ${c.incluida ? '' : 'excluida'} ${S.editando === a.id ? 'sel' : ''}" data-a="editar" data-id="${a.id}">
-        <span class="n">${i + 1}</span><span><b>${esc(a.nome || '(sem nome)')}</b>${im ? ' <span class="tag ruim">imune</span>' : ''}${tagAmeaca(a.nome)}${iconeFoto(a.id)}${alertasHTML(al.filter(x => x.nivel !== 'info'))}</span>
+      const gps = pc.censo ? (Number.isFinite(a.lat) ? ` <span class="tag">±${fmt(a.acc, 0)} m</span>` : ' <span class="tag ruim">sem GPS</span>') + (a.H != null && a.H < 2 ? ' <span class="tag">H &lt; 2 m</span>' : '') : '';
+      return `<button class="item arv ${c.incluida && !(pc.censo && a.H != null && a.H < 2) ? '' : 'excluida'} ${S.editando === a.id ? 'sel' : ''}" data-a="editar" data-id="${a.id}">
+        <span class="n">${pc.censo ? a.num ?? '?' : i + 1}</span><span><b>${esc(a.nome || '(sem nome)')}</b>${im ? ' <span class="tag ruim">imune</span>' : ''}${tagAmeaca(a.nome)}${gps}${iconeFoto(a.id)}${alertasHTML(al.filter(x => x.nivel !== 'info'))}</span>
         <span class="num">H ${fmt(a.H, 1)} · CAP ${fmt(a.CAP, 0)}${(a.fustesExtras || []).length ? ` +${a.fustesExtras.length}` : ''}</span></button>`;
     }).join('');
   }
@@ -571,7 +672,19 @@
   }
 
   // ----- resultados -----
+  const R_classesHTML = cl => !cl?.length ? '' : `<div class="cartao"><h3>Classes de DAP</h3><table class="tab"><tr><th>DAP (cm)</th><th>N</th><th>% N</th><th>% V</th></tr>
+    ${cl.map(c => `<tr><td>${c.min}–${c.max}</td><td>${c.n}</td><td>${fmt(c.pn, 1)}</td><td>${fmt(c.pv, 1)}</td></tr>`).join('')}</table></div>`;
   function abaResultados() {
+    if (S.projeto.censo) {
+      const C = calcular(S.projeto, S.parcelas).censo;
+      if (!C.n) return '<p class="mudo">Lance árvores para ver os resultados.</p>';
+      return `<div class="cartao"><h3>Relatório final (TR de árvores isoladas)</h3><table class="tab">
+        <tr><td>Número de espécies identificadas</td><td>${C.nEsp}</td></tr><tr><td>Número de indivíduos mensurados</td><td>${C.n}</td></tr>
+        <tr><td>DAP médio</td><td>${fmt(C.dapMedio, 1)} cm</td></tr><tr><td>Altura média</td><td>${fmt(C.hMedia, 1)} m</td></tr>
+        <tr><td>Área basal</td><td>${fmt(C.G, 4)} m²</td></tr><tr><td>Volume total</td><td>${fmt(C.V, 3)} m³ · ${fmt(C.st, 2)} st</td></tr></table>
+        <p class="mudo">Volume por fuste: V = b0 · DAP^b1 · H^b2, com a equação de ${esc(Calc.EQUACOES[S.projeto.params.fisionomia]?.nome || 'Cerrado')}; árvore com vários fustes soma os volumes deles.</p></div>
+        ${R_classesHTML(C.classes)}`;
+    }
     const R = calcular(S.projeto, S.parcelas), E = R.est, A = R.antigo, P = R.p, euc = S.projeto.tipo === 'eucalipto';
     if (!R.porParcela.length) return '<p class="mudo">Lance parcelas para ver os resultados.</p>';
     const linha = (k, v, w = '') => `<tr><td>${k}</td><td>${v}</td>${w !== null ? `<td class="mudo">${w}</td>` : ''}</tr>`;
@@ -636,7 +749,21 @@
   // ----- exportar -----
   function abaExportar() {
     const nat = S.projeto.tipo !== 'eucalipto';
-    return `<div class="cartao"><h3>Relatório técnico</h3>
+    const backupHTML = abaExportar.backup();
+    if (S.projeto.censo) return `<div class="cartao"><h3>PIA – Estudos de Flora</h3>
+      <button class="largo" data-a="exp" data-f="pia">PIA em Word (.docx)</button>
+      <p class="mudo">Projeto de Intervenção Ambiental no modelo do TR do IEF, com o item 5.3 (censo) preenchido: método de volume, lista de espécies, relatório final, coordenadas, mapa e fotos. Preencha antes os "Dados do relatório" em ⚙ Ajustes.</p></div>
+      <div class="cartao"><h3>Planilhas e mapa</h3>
+      <button class="largo" data-a="exp" data-f="xlsx">Planilha do censo (.xlsx)</button>
+      <p class="mudo">Planilha de campo do TR (nº do indivíduo, fuste, nome vulgar e científico, CAP, DAP, altura, coordenadas), lista de espécies e relatório final.</p>
+      <button class="largo sec" data-a="exp" data-f="kml">Mapa das árvores (.kml)</button>
+      <button class="largo sec" data-a="exp" data-f="geojson">Mapa para o Guru Maps (.geojson)</button>
+      <button class="largo sec" data-a="exp" data-f="png">Planta com as árvores numeradas (.png)</button>
+      <button class="largo sec" data-a="exp" data-f="fotos">Fotos (${S.fotos.length}) para a pasta</button></div>${backupHTML}`;
+    return `${nat ? `<div class="cartao"><h3>PIA – Estudos de Flora</h3>
+      <button class="largo" data-a="exp" data-f="pia">PIA em Word (.docx)</button>
+      <p class="mudo">Projeto de Intervenção Ambiental no modelo do TR do IEF, com o item 5.2 (inventário quali-quantitativo) preenchido com as tabelas do TR. Preencha antes os "Dados do relatório" e as espécies (grupo ecológico) em ⚙ Ajustes.</p></div>` : ''}
+      <div class="cartao"><h3>Relatório técnico</h3>
       <button class="largo" data-a="exp" data-f="docx">Relatório em Word (.docx)</button>
       <p class="mudo">Identificação, metodologia, equações, estatística${nat ? ', fitossociologia, volume por espécie, espécies imunes e ameaçadas' : ''}, mapa, fotos com legenda e coordenadas, dados de campo e vértices. Preencha antes os "Dados do relatório" em ⚙ Ajustes; o que faltar sai marcado em amarelo.</p></div>
       <div class="cartao"><h3>SINAFLOR</h3>
@@ -652,7 +779,10 @@
       <button class="largo sec" data-a="exp" data-f="png">Mapa em imagem (.png)</button>
       <button class="largo sec" data-a="exp" data-f="fotos">Fotos (${S.fotos.length}) para a pasta</button>
       <p class="mudo">Desenho das áreas do KML com as parcelas numeradas, legenda, escala e coordenadas UTM.</p></div>
-      <div class="cartao"><h3>Backup e outro aparelho</h3>
+      ${backupHTML}`;
+  }
+  abaExportar.backup = function () {
+    return `<div class="cartao"><h3>Backup e outro aparelho</h3>
       ${Plataforma.nativo ? `<p class="mudo">Backup automático: ${S.projeto.ultimoAutoBackup ? `último ${tempoAtras(S.projeto.ultimoAutoBackup)}` : 'ainda nenhum'}, em Documentos/Inventario/backup-automatico. Ele é gravado ao fechar cada parcela e ao sair dela. Fica só no aparelho: mande o backup para fora daqui de vez em quando.</p>` : ''}
       <p class="mudo">Último backup enviado: ${S.projeto.ultimoBackupEnviado ? tempoAtras(S.projeto.ultimoBackupEnviado) : 'nenhum'}.${Plataforma.nativo ? '' : ' Nesta versão o backup não é gravado sozinho: exporte ao fim de cada parcela ou de cada dia (no iPhone, escolha "Salvar em Arquivos" ou mande pelo WhatsApp).'}</p>
       <button class="largo" data-a="enviar">📤 Enviar para outro aparelho</button>
@@ -679,7 +809,7 @@
       const pts = [];
       const estr = (proj.estratos || []).filter(e => e.coords).map(e => { const p = e.coords.map(c => U(c.lat, c.lon)); pts.push(...p); return { nome: e.nome, p }; });
       const parc = S.parcelas.map(pc => { const v = verticesOrdenados(proj, pc).map(c => U(c.lat, c.lon)); pts.push(...v); return { pc, v }; });
-      const pon = S.pontos.filter(p => Number.isFinite(p.lat) && Number.isFinite(p.lon)).map(p => { const u = U(p.lat, p.lon); pts.push(u); return { p, u }; });
+      const pon = [...S.pontos, ...(proj.censo ? pontosCenso() : [])].filter(p => Number.isFinite(p.lat) && Number.isFinite(p.lon)).map(p => { const u = U(p.lat, p.lon); pts.push(u); return { p, u }; });
       fotosNoMapa().forEach(({ f }) => pts.push(U(f.lat, f.lon)));
       if (GPS.pos) pts.push(U(GPS.pos.coords.latitude, GPS.pos.coords.longitude));
       if (!pts.length) { el.innerHTML = '<p class="mudo">Nada para mostrar ainda: importe o KML das áreas ou marque parcelas e pontos.</p>'; return; }
@@ -758,7 +888,8 @@
       case 'criar': {
         const base = { params: PRESETS[S.novoTipo], estratos: S.novoEstratos || [] };
         const c = lerConfig(base); if (!c.nome) return toast('Dê um nome ao inventário', 'erro');
-        const p = { id: uid(), tipo: S.novoTipo, criado: Date.now(), especies: [], ...base, ...c, estratos: base.estratos, zonaUTM: S.novoZona || null };
+        const censo = S.novoTipo === 'isoladas';
+        const p = { id: uid(), tipo: censo ? 'cerrado' : S.novoTipo, censo, criado: Date.now(), especies: [], ...base, ...c, estratos: base.estratos, zonaUTM: S.novoZona || null };
         await DB.salvar('projetos', p); S.aba = 'parcelas'; await abrirProjeto(p.id); break;
       }
       case 'abrir': S.aba = 'parcelas'; Mapa.vb = null; await abrirProjeto(el.dataset.id); break;
@@ -856,8 +987,15 @@
         const reg = lerCerrado(); if (!reg) return;
         reg.id = uid();
         if (!(await conferirMedia(reg, pc.arvores, 'cerrado'))) return;
+        if (pc.censo) {
+          reg.num = proximoNumArvore();
+          if (reg.H != null && reg.H < 2) toast('Altura abaixo de 2 m: pelo TR, a árvore fica registrada, mas fora do censo.', 'aviso');
+          const v = await posicaoArvore(reg);
+          if (v) Object.assign(reg, { lat: v.lat, lon: v.lon, acc: v.acc, hora: agora() });
+        }
         const al = Calc.alertasArvore(reg, pc.arvores[pc.arvores.length - 1], params(proj), 'cerrado');
         pc.arvores.push(reg); S.extras = []; aprenderEspecie(reg.nome); await salvarParcela(pc);
+        if (pc.censo) toast(`Árvore <b>nº ${reg.num}</b> gravada${Number.isFinite(reg.lat) ? ` · GPS ±${fmt(reg.acc, 0)} m` : ' <b>sem GPS</b> (toque nela e em 📍 depois)'}.`, Number.isFinite(reg.lat) ? 'ok' : 'aviso');
         if (al.length) toast(al.map(x => (x.nivel === 'info' ? 'ℹ ' : '⚠ ') + esc(x.msg)).join('<br>'), 'aviso');
         S.focar = true; S.campo = null; render();
         await avisoEspecial(reg, pc);
@@ -867,6 +1005,12 @@
         await gravarCabecalho();
         S.editando = el.dataset.id; const a2 = pc.arvores.find(x => x.id === S.editando); S.extras = [...(a2.fustesExtras || [])]; render();
         $('#entrada')?.scrollIntoView({ behavior: 'smooth', block: 'center' }); break;
+      }
+      case 'abrir-censo': { const pcC = await parcelaCenso(); S.parcelaId = pcC.id; S.view = 'parcela'; S.editando = null; S.extras = []; S.campo = null; render(); window.scrollTo(0, 0); break; }
+      case 'gps-arvore': {
+        const a2 = pc.arvores.find(x => x.id === S.editando); if (!a2) break;
+        const v = await posicaoArvore(a2, true); if (!v) break;
+        Object.assign(a2, { lat: v.lat, lon: v.lon, acc: v.acc, hora: agora() }); await salvarParcela(pc); toast(`Posição da árvore nº ${a2.num} marcada (±${fmt(v.acc, 0)} m)`, 'ok'); render(); break;
       }
       case 'cancelar-edicao': S.editando = null; S.extras = []; S.campo = null; render(); break;
       case 'salvar-edicao': {
@@ -1286,6 +1430,12 @@
     if (ESPECIES_BASE.some(e => chaveEsp(e[0]) === n) || (S.projeto.especies || []).some(e => chaveEsp(e[0]) === n)) return;
     (S.projeto.especies = S.projeto.especies || []).push([nome, '']); salvarProjeto();
   }
+  // posição GPS de uma árvore do censo: média de alguns segundos ou a leitura do momento
+  async function posicaoArvore(reg, forcarMedia) {
+    const seg = S.projeto.params.segundosArvore ?? 5;
+    if (seg > 0 || forcarMedia) return GPS.capturar(Math.max(seg, forcarMedia ? 5 : 0), `Árvore nº ${reg.num} — ${reg.nome}`);
+    const p = GPS.fresca(); return p ? { lat: p.coords.latitude, lon: p.coords.longitude, acc: p.coords.accuracy } : null;
+  }
   // situação legal da espécie: imune de corte (MG) e/ou ameaçada (lista nacional)
   function situacaoEspecie(nome) {
     const im = imune(nome), am = ameaca(nome), L = [];
@@ -1298,6 +1448,7 @@
     const im = imune(reg.nome), am = ameaca(reg.nome);
     if (am?.genero && !im) { toast(`ℹ ${esc(am.nome)}: o gênero tem espécies ameaçadas. Se der, identifique a espécie.`, 'aviso'); return; }
     if (!im && !am) return;
+    if (pc.censo) { toast(`⚠ ${esc(reg.nome)}: ${esc(situacaoEspecie(reg.nome))}.`, 'aviso'); return; }
     const txt = [im ? esc(im.motivo) : '', am && !am.genero ? `<b>${esc(am.especie)}</b> está na lista nacional de espécies ameaçadas: <b>${esc(am.catNome)} (${am.cat})</b> — Portaria GM/MMA nº 1.783/2026.` : ''].filter(Boolean).join('<br><br>');
     if (await simNao('Espécie protegida', `<p>${txt}</p><p>Marcar agora o ponto GPS desta árvore?</p>`, { sim: 'MARCAR PONTO', nao: 'AGORA NÃO', perigo: false })) await marcarPontoImune(reg, pc);
   }
@@ -1329,17 +1480,23 @@
     try {
       let blob, nome;
       if (f === 'fotos') { await exportarFotos(); return; }
+      if (f === 'pia') {
+        if (proj.censo ? !R.censo.n : !R.porParcela.length) return toast(proj.censo ? 'Lance árvores antes' : 'Lance parcelas antes', 'aviso');
+        toast('Montando o PIA…'); blob = await PIA.gerar(proj, [...S.parcelas].sort(ordNum), S.pontos, S.fotos, R); nome = Exportar.nomeArquivo(proj, 'PIA_estudos_de_flora', 'docx');
+      }
+      const ptsMapa = proj.censo ? [...S.pontos, ...pontosCenso(f === 'png' ? 'num' : 'nome')] : S.pontos;
+      if (proj.censo && f === 'xlsx') { blob = Exportar.censoXLSX(proj, R, S.fotos); nome = Exportar.nomeArquivo(proj, 'censo', 'xlsx'); }
       if (f === 'docx') {
         if (!R.porParcela.length) return toast('Lance parcelas antes de gerar o relatório', 'aviso');
         toast('Montando o relatório…'); blob = await Relatorio.gerar(proj, [...S.parcelas].sort(ordNum), S.pontos, S.fotos, R); nome = Exportar.nomeArquivo(proj, 'relatorio', 'docx');
       }
       if (f === 'sinaflor') { if (R.est.n < 2) return toast('São precisas pelo menos 2 parcelas', 'aviso'); blob = Sinaflor.planilha(proj, R); nome = Exportar.nomeArquivo(proj, 'sinaflor', 'xlsx'); }
       if (f === 'shp') { blob = Sinaflor.shapefile(proj, R); nome = Exportar.nomeArquivo(proj, 'sinaflor_shapefile', 'zip'); }
-      if (f === 'xlsx') { blob = Exportar.planilhaXLSX(proj, S.parcelas, S.pontos, R, S.fotos); nome = Exportar.nomeArquivo(proj, 'inventario', 'xlsx'); }
+      if (f === 'xlsx' && !proj.censo) { blob = Exportar.planilhaXLSX(proj, S.parcelas, S.pontos, R, S.fotos); nome = Exportar.nomeArquivo(proj, 'inventario', 'xlsx'); }
       if (f === 'csv') { blob = Exportar.csv(proj, [...S.parcelas].sort(ordNum)); nome = Exportar.nomeArquivo(proj, 'dados', 'csv'); }
-      if (f === 'kml') { blob = Exportar.kml(proj, S.parcelas, S.pontos); nome = Exportar.nomeArquivo(proj, 'mapa', 'kml'); }
-      if (f === 'geojson') { blob = Exportar.geojson(proj, S.parcelas, S.pontos); nome = Exportar.nomeArquivo(proj, 'mapa', 'geojson'); }
-      if (f === 'png') { blob = await MapaPNG.gerar(proj, [...S.parcelas].sort(ordNum), S.pontos, S.fotos); nome = Exportar.nomeArquivo(proj, 'mapa', 'png'); }
+      if (f === 'kml') { blob = Exportar.kml(proj, S.parcelas, ptsMapa); nome = Exportar.nomeArquivo(proj, 'mapa', 'kml'); }
+      if (f === 'geojson') { blob = Exportar.geojson(proj, S.parcelas, ptsMapa); nome = Exportar.nomeArquivo(proj, 'mapa', 'geojson'); }
+      if (f === 'png') { blob = await MapaPNG.gerar(proj, [...S.parcelas].filter(p => !p.censo).sort(ordNum), ptsMapa, S.fotos); nome = Exportar.nomeArquivo(proj, 'mapa', 'png'); }
       if (f === 'backup') {
         blob = Exportar.backup(proj, S.parcelas, S.pontos, S.fotos); nome = Exportar.nomeArquivo(proj, 'backup', 'json');
         proj.ultimoBackupEnviado = Date.now(); await DB.salvarCru('projetos', proj);
@@ -1505,7 +1662,7 @@
   window.addEventListener('popstate', () => { if (!Plataforma.nativo && S.view !== 'home') { history.pushState(null, ''); acao('voltar'); } });
 
   // ---------------- início ----------------
-  window.App = { equipe: () => S.equipe, METODOS, cientifico, imune: n => !!imune(n), ameaca: (proj, n) => ameaca(n, proj), verticesOrdenados, modal, toast, fisionomiaDe, simNao };
+  window.App = { equipe: () => S.equipe, grupoEco, paramsParcela, pontosCenso, situacaoEspecie, METODOS, cientifico, imune: n => !!imune(n), ameaca: (proj, n) => ameaca(n, proj), verticesOrdenados, modal, toast, fisionomiaDe, simNao };
   (async function iniciar() {
     if (!Plataforma.nativo && 'serviceWorker' in navigator && location.protocol !== 'file:') navigator.serviceWorker.register('sw.js').catch(() => {});
     if (navigator.storage?.persist) navigator.storage.persist().catch(() => {});

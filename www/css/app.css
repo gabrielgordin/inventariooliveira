@@ -239,3 +239,7 @@ ul.previa { margin: .4rem 0; padding-left: 1.1rem; } ul.previa li { margin: .2re
 .grade-res > div { background: var(--fundo2, rgba(0,0,0,.04)); border-radius: 8px; padding: .35rem .5rem; }
 .grade-res small { display: block; opacity: .75; font-size: .78rem; }
 .grade-res b { font-size: 1.15rem; }
+
+/* tipo de inventário com três opções; editor de espécies */
+.seletor-tipo.tres { display: grid; grid-template-columns: 1fr; gap: .4rem; }
+.esp-linha { display: grid; grid-template-columns: 1fr; gap: .25rem; padding: .45rem 0; border-bottom: 1px solid var(--borda); }

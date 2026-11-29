@@ -122,6 +122,17 @@
     }
     add('Estatistica', est);
 
+    // planilha de campo no formato do item 5.2.3 do TR do PIA: uma linha por fuste
+    if (!euc) {
+      const cien = n => App.cientifico(proj, n).replace(/\s*\(conferir\)/, '');
+      const L = [['Estrato', 'Parcela', 'Nº da árvore', 'Nº do fuste', 'Nome científico', 'Nome vulgar', 'Família', 'Grupo ecológico', 'CAP (cm)', 'DAP (cm)', 'Altura total (m)', 'Volume (m³)', 'Incluída (CAP ≥ mínimo)']];
+      R.porParcela.forEach(({ pc, r: rp }) => rp.arvores.forEach(({ t, c }, i) => {
+        const eq = App.paramsParcela ? App.paramsParcela(proj, pc).eq : P.eq;
+        [t.CAP, ...(t.fustesExtras || [])].filter(v => v > 0).forEach((cap, k) => L.push([pc.estrato || '', pc.numero, i + 1, k + 1, cien(t.nome), t.nome || '', Familias.de(cien(t.nome)), App.grupoEco(proj, t.nome),
+          r(cap, 1), r(cap / Math.PI, 2), t.H ?? '', c.incluida && t.H > 0 ? r(Calc.volEquacao(cap / Math.PI, t.H, eq), 5) : 0, c.incluida ? 'sim' : 'não']));
+      }));
+      add('Planilha_Campo_PIA', L);
+    }
     if (R.fito) add('Fitossociologia', [['Nome popular', 'Nome científico', 'Família', 'N', 'Parcelas', 'G (m²)', 'DA (ind/ha)', 'DR (%)', 'FA (%)', 'FR (%)', 'DoA (m²/ha)', 'DoR (%)', 'VC (%)', 'VI (%)', 'V (m³)', 'V/ha (m³/ha)', 'Imune de corte', 'Ameaçada (Portaria GM/MMA 1.783/2026)'],
       ...R.fito.map(s => [s.nome, App.cientifico(proj, s.nome), s.familia || 'Indeterminada', s.N, s.nParcelas, r(s.G, 5), r(s.DA, 2), r(s.DR, 2), r(s.FA, 2), r(s.FR, 2), r(s.DoA, 4), r(s.DoR, 2), r(s.VC, 2), r(s.VI, 2), r(s.V, 4), r(s.Vha, 4), App.imune(s.nome) ? 'SIM' : '', amTxt(s.nome)])]);
     if (R.familias) add('Familias', [['Família', 'Nº de espécies', '% das espécies', 'Nº de indivíduos', '% dos indivíduos', 'G (m²)', '% da área basal', 'V (m³)'],
@@ -222,9 +233,40 @@
     }).join('\n');
     return new Blob([`<?xml version="1.0" encoding="UTF-8"?>\n<kml xmlns="http://www.opengis.net/kml/2.2"><Document><name>${x(proj.nome)}</name>${estilos}\n${pm}\n</Document></kml>`], { type: 'application/vnd.google-earth.kml+xml' });
   }
+  // ---------- censo de árvores isoladas (TR do IEF e item 5.3 do PIA) ----------
+  function censoXLSX(proj, R, fotos = []) {
+    const wb = XLSX.utils.book_new(), C = R.censo, P = proj.params, z = proj.zonaUTM || null;
+    const add = (nome, linhas) => { const ws = XLSX.utils.aoa_to_sheet(linhas); ws['!cols'] = (linhas[0] || []).map((_, i) => ({ wch: Math.min(40, Math.max(10, ...linhas.slice(0, 60).map(l => String(l[i] ?? '').length + 2))) })); XLSX.utils.book_append_sheet(wb, ws, nome); };
+    const cien = n => App.cientifico(proj, n).replace(/\s*\(conferir\)/, '');
+    const prot = n => { const im = App.imune(n), am = App.ameaca(proj, n); return { sim: im || (am && !am.genero), txt: [im && 'Imune de corte — Lei MG nº 20.308/2012', am && !am.genero && `${am.catNome} (${am.cat}) — Portaria GM/MMA nº 1.783/2026`].filter(Boolean).join('; ') }; };
+    const eq = (P.eqs || {})[P.fisionomia] || Calc.EQUACOES[P.fisionomia] || Calc.EQUACOES.cerrado;
+    const zz = z || (C.arvores.find(x => Number.isFinite(x.t.lat)) ? Geo.zonaDe(C.arvores.find(x => Number.isFinite(x.t.lat)).t.lon) : null);
+    const L = [['Nº do indivíduo', 'Nº do fuste', 'Nome vulgar', 'Nome científico', 'Família', 'CAP (cm)', 'DAP (cm)', 'Altura total (m)', 'Volume do fuste (m³)',
+      `X — E UTM ${zz ? zz + 'S' : ''} (m)`, `Y — N UTM ${zz ? zz + 'S' : ''} (m)`, 'Latitude', 'Longitude', 'Precisão GPS (m)', 'No censo (DAP ≥ 5 cm e H ≥ 2 m)', 'Situação legal', 'Anotado por']];
+    C.arvores.forEach(({ t, c, pc }) => {
+      const u = Number.isFinite(t.lat) && zz ? Geo.paraUTM(t.lat, t.lon, zz) : null;
+      [t.CAP, ...(t.fustesExtras || [])].filter(v => v > 0).forEach((cap, k) => L.push([t.num, k + 1, t.nome || '', cien(t.nome), Familias.de(cien(t.nome)), r(cap, 1), r(cap / Math.PI, 2), t.H ?? '',
+        c.incluida && t.H > 0 ? r(Calc.volEquacao(cap / Math.PI, t.H, eq), 5) : 0, u ? r(u.E, 2) : '', u ? r(u.N, 2) : '', r(t.lat, 7) ?? '', r(t.lon, 7) ?? '', r(t.acc, 1) ?? '',
+        c.incluida ? 'sim' : c.baixa ? 'não (H < 2 m)' : 'não (DAP < 5 cm)', prot(t.nome).txt, pc.autor || '']));
+    });
+    add('Planilha_de_Campo', L);
+    add('Especies', [['Nome científico', 'Nome vulgar', 'Família', 'Espécie ameaçada de extinção, imune de corte ou especialmente protegida?', 'Grau de vulnerabilidade (fonte)', 'Número de indivíduos', 'Volume (m³)'],
+      ...C.especies.map(e => { const p = prot(e.nome); return [cien(e.nome), e.nome, e.familia || '', p.sim ? 'Sim' : 'Não', p.txt, e.N, r(e.V, 4)]; }),
+      ['TOTAL', '', '', '', '', C.n, r(C.V, 4)]]);
+    const coords = C.inc.filter(x => Number.isFinite(x.t.lat)).map(x => { const u = Geo.paraUTM(x.t.lat, x.t.lon, zz); return `${x.t.num}: ${r(u.E, 0)};${r(u.N, 0)}`; }).join(' · ');
+    add('Relatorio_Final', [['Item (TR de árvores isoladas / PIA 5.3.3)', 'Valor'],
+      ['Nomes das espécies', C.especies.map(e => `${e.nome} (${cien(e.nome) || '—'})`).join('; ')],
+      ['Número de espécies identificadas', C.nEsp], ['Número de indivíduos mensurados', C.n], ['DAP médio (cm)', r(C.dapMedio, 2)], ['Altura (H) média (m)', r(C.hMedia, 2)],
+      ['Volume total (m³)', r(C.V, 4)], ['Volume total (st)', r(C.st, 4)], ['Fator de empilhamento (st/m³)', P.fatorEmp ?? 1.5],
+      ['Fórmula do volume', `V = ${eq.b0} × DAP^${eq.b1} × H^${eq.b2} por fuste (DAP em cm, H em m); árvore com vários fustes soma os volumes`],
+      ['Coordenadas de localização (X;Y) — UTM SIRGAS 2000' + (zz ? ` zona ${zz}S` : ''), coords || '—']]);
+    if (C.classes?.length) add('Classes_DAP', [['Classe DAP (cm)', 'Nº de indivíduos', '% do número', '% do volume'], ...C.classes.map(c => [`${c.min}–${c.max}`, c.n, r(c.pn, 1), r(c.pv, 1)])]);
+    const out = XLSX.write(wb, { bookType: 'xlsx', type: 'array' });
+    return new Blob([out], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
+  }
   function backup(proj, parcelas, pontos, fotos = []) {
     return new Blob([JSON.stringify({ formato: 'inventario-florestal', versao: 2, exportado: new Date().toISOString(), enviadoPor: (root.App && App.equipe && App.equipe()) || '', projeto: proj, parcelas, pontos, fotos })], { type: 'application/json' });
   }
 
-  root.Exportar = { entregar, enviar, nomeArquivo, planilhaXLSX, csv, geojson, kml, backup, nomesFotos, semVirgula };
+  root.Exportar = { entregar, enviar, nomeArquivo, planilhaXLSX, censoXLSX, csv, geojson, kml, backup, nomesFotos, semVirgula };
 })(window);
