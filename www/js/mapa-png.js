@@ -21,7 +21,12 @@
       return v.length ? { pc, v, c: Geo.centro(v) } : null;
     }).filter(Boolean);
     const semGPS = parcelas.length - parc.length;
-    const pts = pontos.filter(ok).map(p => ({ p, u: U(p) }));
+    /* Ponto planejado de parcela já medida e desenhada pelos vértices não vai para a imagem:
+       a parcela real aparece no lugar dele (senão parece marcação em duplicidade). */
+    const dig = s => { const m = String(s ?? '').match(/\d+/); return m ? +m[0] : null; };
+    const desenhadas = new Set(parc.map(x => x.pc.id)), numDesenhados = new Set(parc.map(x => dig(x.pc.numero)).filter(n => n != null));
+    const substituido = p => p.tipo === 'planejado' && (desenhadas.has(p.parcelaId) || (p.feito || !p.parcelaId) && numDesenhados.has(dig(p.nome)));
+    const pts = pontos.filter(p => ok(p) && !substituido(p)).map(p => ({ p, u: U(p) }));
     const fts = (fotos || []).map(f => {
       let c = f; if (!ok(c) && f.pontoId) c = pontos.find(p => p.id === f.pontoId);
       return ok(c) ? { f, u: U(c) } : null;
@@ -31,7 +36,8 @@
     let minE = Math.min(...todos.map(p => p.E)), maxE = Math.max(...todos.map(p => p.E));
     let minN = Math.min(...todos.map(p => p.N)), maxN = Math.max(...todos.map(p => p.N));
     const lado = Math.max(maxE - minE, maxN - minN, 100), folga = lado * 0.06;
-    minE -= folga; maxE += folga; minN -= folga; maxN += folga;
+    // folga maior em cima e embaixo: a seta do norte e a escala gráfica ficam nos cantos sem cobrir pontos
+    minE -= folga; maxE += folga; minN -= folga * 2.2; maxN += folga * 2.2;
 
     // ---- página: mapa à esquerda, legenda à direita
     const M = 110, LEG = 520, TOP = 170;
@@ -180,17 +186,23 @@
     }
     if (parc.some(p => p.v.length >= 3)) { g.fillStyle = 'rgba(239,108,0,.35)'; g.fillRect(lx, ly - 14, 44, 28); g.strokeStyle = '#e65100'; g.lineWidth = 3; g.strokeRect(lx, ly - 14, 44, 28); texto('Contorno pelos vértices', lx + 60, ly, 25); ly += 48; }
     if (parc.some(p => p.pc.excluir)) { g.beginPath(); g.arc(lx + 22, ly, rP, 0, 2 * Math.PI); g.fillStyle = '#9e9e9e'; g.fill(); texto('Fora do cálculo', lx + 60, ly, 25); ly += 48; }
-    if (semGPS) { texto(`${semGPS} parcela${semGPS > 1 ? 's' : ''} sem GPS (não aparece${semGPS > 1 ? 'm' : ''})`, lx, ly, 22, '#b3261e'); ly += 40; }
+    const noPlano = parcelas.filter(pc => !parc.some(x => x.pc.id === pc.id) && pts.some(({ p }) => p.tipo === 'planejado' && p.feito && (p.parcelaId === pc.id || dig(p.nome) === dig(pc.numero)))).length;
+    const semNada = semGPS - noPlano;
+    if (semNada) { texto(`${semNada} parcela${semNada > 1 ? 's' : ''} sem GPS (não aparece${semNada > 1 ? 'm' : ''})`, lx, ly, 22, '#b3261e'); ly += 40; }
     const tipos = [...new Set(pts.map(p => p.p.tipo))];
     if (tipos.length) {
       ly += 6; texto('Pontos', lx, ly, 26, '#66705f', 700); ly += 42;
+      const tri = (cor) => { g.beginPath(); g.moveTo(lx + 22, ly - 14); g.lineTo(lx + 34, ly + 9); g.lineTo(lx + 10, ly + 9); g.closePath(); g.fillStyle = cor; g.fill(); };
       tipos.forEach(t => {
-        const [cor, nome] = PONTO[t] || PONTO.outro;
-        g.beginPath();
-        if (t === 'planejado') { g.moveTo(lx + 22, ly - 14); g.lineTo(lx + 34, ly + 9); g.lineTo(lx + 10, ly + 9); g.closePath(); } else g.arc(lx + 22, ly, 10, 0, 2 * Math.PI);
-        g.fillStyle = cor; g.fill();
-        const L = pts.filter(p => p.p.tipo === t), feitos = t === 'planejado' ? L.filter(p => p.p.feito).length : 0;
-        texto(`${nome} (${L.length}${t === 'planejado' ? ` · ${feitos} feitas` : ''})`, lx + 60, ly, 25); ly += 46;
+        const [cor, nome] = PONTO[t] || PONTO.outro, L = pts.filter(p => p.p.tipo === t);
+        if (t === 'planejado') {
+          const feitos = L.filter(p => p.p.feito).length, falta = L.length - feitos;
+          if (falta) { tri(cor); texto(`Parcela planejada não medida (${falta})`, lx + 60, ly, 25); ly += 46; }
+          if (feitos) { tri('#2e7d32'); texto(`Parcela medida sem vértices (${feitos})`, lx + 60, ly, 25); ly += 46; }
+          return;
+        }
+        g.beginPath(); g.arc(lx + 22, ly, 10, 0, 2 * Math.PI); g.fillStyle = cor; g.fill();
+        texto(`${nome} (${L.length})`, lx + 60, ly, 25); ly += 46;
       });
     }
     if (fts.length) { ly += 6; camera(lx + 22, ly); texto(`Foto (${fts.length})`, lx + 60, ly, 25); ly += 46;

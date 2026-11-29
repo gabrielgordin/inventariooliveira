@@ -1604,9 +1604,7 @@
       const idx = sel.trim() ? sel.split(/[,; ]+/).map(n => +n - 1).filter(i => k.poligonos[i]) : k.poligonos.map((_, i) => i);
       idx.forEach(i => { const p = k.poligonos[i]; alvo.push({ nome: p.nome, areaHa: Math.round(areaKml(p, z) * 100) / 100, coords: p.coords }); });
       if (novo) S.novoZona = z; else if (!S.projeto.zonaUTM) S.projeto.zonaUTM = z;
-      if (k.pontos.length && !novo && confirm(`O KML também tem ${k.pontos.length} ponto(s). Importar como pontos planejados?`)) {
-        for (const p of k.pontos) await salvarPonto({ id: uid(), projetoId: S.projeto.id, tipo: 'planejado', nome: p.nome, lat: p.lat, lon: p.lon, acc: null, hora: '' });
-      }
+      if (k.pontos.length && !novo) await importarPontosKML(k.pontos);
       if (!novo) await salvarProjeto();
       toast(`${idx.length} estrato(s) importado(s). Confira as áreas.`, 'ok'); render();
     }
@@ -1617,6 +1615,25 @@
       toast(`${w.length} pontos importados`, 'ok'); render();
     }
     if (tipo === 'importar-backup') await receberDados(txt);
+  }
+  /* Pontos do KML como parcelas planejadas. Ponto com o mesmo número de um planejado que já existe
+     ATUALIZA a posição dele (não duplica); os planejados que não vieram no KML podem ser removidos. */
+  async function importarPontosKML(lista) {
+    const dig = s => { const m = String(s ?? '').match(/\d+/); return m ? +m[0] : null; };
+    const plan = S.pontos.filter(p => p.tipo === 'planejado'), porNum = new Map(plan.map(p => [dig(p.nome), p]));
+    const iguais = lista.filter(p => dig(p.nome) != null && porNum.has(dig(p.nome))).length, novos = lista.length - iguais;
+    const sobra = plan.filter(p => !p.feito && !lista.some(q => dig(q.nome) != null && dig(q.nome) === dig(p.nome)));
+    if (!(await simNao(`Pontos do KML (${lista.length})`, `<p>Importar como parcelas planejadas?</p>
+      ${iguais ? `<p><b>${iguais}</b> já existe(m) com o mesmo número: a posição será <b>atualizada</b>, sem duplicar.</p>` : ''}
+      ${novos ? `<p><b>${novos}</b> novo(s).</p>` : ''}`, { sim: 'IMPORTAR', perigo: false }))) return;
+    for (const p of lista) {
+      const ex = dig(p.nome) != null ? porNum.get(dig(p.nome)) : null;
+      if (ex) { ex.lat = p.lat; ex.lon = p.lon; ex.plano = ex.plano || 'kml'; await salvarPonto(ex); }
+      else await salvarPonto({ id: uid(), projetoId: S.projeto.id, tipo: 'planejado', nome: p.nome, lat: p.lat, lon: p.lon, acc: null, hora: '', feito: false });
+    }
+    if (sobra.length && await simNao('Planejados que não estão no KML', `<p>${sobra.length} parcela(s) planejada(s) ainda não medida(s) não aparecem no KML novo: ${sobra.slice(0, 12).map(p => esc(p.nome)).join(', ')}${sobra.length > 12 ? '…' : ''}.</p><p>Remover do plano?</p>`, { sim: 'REMOVER', nao: 'MANTER' }))
+      for (const p of sobra) { await DB.apagar('pontos', p.id); S.pontos = S.pontos.filter(x => x.id !== p.id); }
+    toast(`Pontos do KML: ${iguais} atualizado(s), ${novos} novo(s)${sobra.length ? '' : ''}`, 'ok');
   }
   // ----- enviar e receber entre aparelhos -----
   async function enviarInventario(id) {
