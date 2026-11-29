@@ -247,3 +247,5 @@ ul.previa { margin: .4rem 0; padding-left: 1.1rem; } ul.previa li { margin: .2re
 .area-real { margin-top: .4rem; } .area-real summary { cursor: pointer; }
 
 .nav-dist.velho { opacity: .45; }
+
+.botoes.coluna { flex-direction: column; align-items: stretch; } .botoes.coluna button { width: 100%; }

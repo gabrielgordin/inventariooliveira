@@ -1078,7 +1078,13 @@
       }
       case 'del-arvore': if (confirm('Excluir este registro?')) { await apagarFotos(f => f.arvoreId === S.editando); pc.arvores = pc.arvores.filter(x => x.id !== S.editando); S.editando = null; S.extras = []; await salvarParcela(pc); render(); } break;
       case 'fechar-parcela': {
-        await gravarCabecalho(); pc.fechada = !pc.fechada; await salvarParcela(pc);
+        await gravarCabecalho();
+        if (!pc.fechada) {
+          const resp = await conferirAreaAoFechar(proj, pc);
+          if (resp === 'medidas') { render(); const d = $('.area-real'); if (d) { d.open = true; d.scrollIntoView({ block: 'center' }); $('#p-comp')?.focus(); } break; }
+          if (resp === 'voltar') break;
+        }
+        pc.fechada = !pc.fechada; await salvarParcela(pc);
         if (pc.fechada) {
           await backupAutomatico();
           if (pc.vertices.length < 3) toast('Parcela fechada sem os vértices completos no GPS.', 'aviso');
@@ -1445,6 +1451,33 @@
     else Object.assign(S.projeto, lerConfig(S.projeto));
   }
   // Janela simples de confirmação com SIM e NÃO
+  /* Ao fechar a parcela: se a área medida pelo GPS (vértices) difere mais de 15% da área usada no cálculo,
+     pergunta na hora o que fazer. Devolve 'ok' (fecha), 'medidas' (abre o campo de medidas) ou 'voltar'. */
+  async function conferirAreaAoFechar(proj, pc) {
+    const g = geoParcela(proj, pc);
+    if (!g?.area || pc.vertices.length < 3) return 'ok';
+    const pad = proj.params.comprimento * proj.params.largura, usada = pc.areaReal || pad;
+    if (Math.abs(g.area / usada - 1) <= 0.15) return 'ok';
+    const accs = pc.vertices.map(v => v.acc).filter(v => v > 0), accMed = accs.length ? accs.reduce((a, b) => a + b, 0) / accs.length : null;
+    const menor = g.area < usada, dif = Math.abs(g.area / usada - 1) * 100;
+    const r = await new Promise(res => {
+      const m = modal(`<h3>Área da parcela ${esc(pc.numero)}</h3>
+        <p>Pelo GPS, a parcela tem <b>${fmt(g.area, 0)} m²</b>, ${fmt(dif, 0)}% ${menor ? 'menor' : 'maior'} que os <b>${fmt(usada, 0)} m²</b> usados no cálculo${pc.areaReal ? '' : ' (área padrão)'}.</p>
+        <p class="mudo">${accMed != null ? `Precisão média dos vértices: ±${fmt(accMed, 1)} m. ` : ''}Se a parcela ficou mesmo ${menor ? 'menor' : 'maior'} (barranco, estrada, divisa), corrija a área agora. Se foi só o GPS oscilando, mantenha.</p>
+        <div class="botoes coluna">
+          <button data-m="gps">Usar ${fmt(g.area, 0)} m² do GPS</button>
+          <button class="sec" data-m="medidas">Informar as medidas da trena</button>
+          <button class="sec" data-m="manter">Manter ${fmt(usada, 0)} m² e fechar</button>
+          <button class="sec" data-m="cancelar">Voltar sem fechar</button></div>`);
+      m.addEventListener('click', e => { const a = e.target.dataset.m; if (!a) return; m.remove(); res(a); });
+    });
+    if (r === 'gps') {
+      pc.areaReal = Math.round(g.area * 100) / 100; delete pc.medidas;
+      if (Math.abs(pc.areaReal - pad) < 0.5) delete pc.areaReal;
+      toast(`Parcela ${esc(pc.numero)} calculada com ${fmt(g.area, 0)} m²`, 'ok'); return 'ok';
+    }
+    return r === 'medidas' ? 'medidas' : r === 'manter' ? 'ok' : 'voltar';
+  }
   function simNao(titulo, html, o = {}) {
     return new Promise(res => {
       const m = modal(`<h3>${titulo}</h3>${html}<div class="botoes"><button class="sec" data-m="cancelar">${o.nao || 'NÃO'}</button><button class="${o.perigo === false ? '' : 'perigo-cheio'}" data-m="sim">${o.sim || 'SIM'}</button></div>`);
