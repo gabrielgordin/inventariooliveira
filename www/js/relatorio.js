@@ -110,6 +110,11 @@
     const rel = proj.relatorio || {}, Pm = R.p, E = R.est, euc = proj.tipo === 'eucalipto';
     const f = (v, ph) => (v && String(v).trim()) ? String(v).trim() : `[${ph}]`;
     const usadas = R.porParcela, n = E.n, aP = Pm.areaParcela, amostraHa = R.amostraHa ?? n * aP / 10000;
+    // origem dos vértices: marcados no app (média de leituras) ou importados de KML (ex.: waypoints do Garmin ajustados no escritório)
+    const nKml = usadas.filter(x => x.pc.vertices.some(v => v.origem === 'kml')).length;
+    const gpsTxt = nKml === usadas.length && nKml ? 'Os vértices das parcelas foram georreferenciados e as coordenadas importadas de arquivo KML [descrever a origem: receptor GPS usado e ajuste feito no escritório], datum SIRGAS 2000; estão no Anexo II.'
+      : nKml ? `Os vértices das parcelas foram georreferenciados com receptor GPS de navegação (datum SIRGAS 2000); os de ${nKml} parcela(s) foram importados de arquivo KML [descrever a origem]. As coordenadas estão no Anexo II.`
+      : 'Os vértices das parcelas foram georreferenciados com receptor GPS de navegação (média de várias leituras por vértice, datum SIRGAS 2000); as coordenadas estão no Anexo II.';
     const difTxt = R.areasDiferentes?.length ? ` As parcelas ${R.areasDiferentes.map(x => `${x.pc.numero} (${br(x.area, 1)} m²)`).join(', ')} ficaram com área diferente da padrão, por restrição de campo; para elas, os valores por hectare foram calculados com a área real. [Descrever o motivo.]` : '';
     const estr = R.estrat && !R.estrat.semErro ? R.estrat : null;
     const fis = euc ? [] : [...new Set(usadas.map(x => App.fisionomiaDe(proj, x.pc)))];
@@ -162,7 +167,7 @@
 
     b.push(H1('4. Metodologia'));
     b.push(H2('4.1 Processo de amostragem'));
-    b.push(P(`Adotou-se a amostragem casual ${estr ? 'estratificada, tendo como estratos as áreas da Tabela 1' : 'simples'}, com parcelas retangulares de ${br(Pm.comprimento, 0)} m × ${br(Pm.largura, 0)} m (${br(aP, 0)} m²). Foram medidas ${n} parcelas, que somam ${br(amostraHa, 4)} ha amostrados, o que corresponde a uma intensidade amostral de ${br(R.areaHa ? amostraHa / R.areaHa * 100 : null, 2)}% da área. Os vértices das parcelas foram georreferenciados com receptor GPS de navegação (média de várias leituras por vértice, datum SIRGAS 2000); as coordenadas estão no Anexo II.${difTxt}`));
+    b.push(P(`Adotou-se a amostragem casual ${estr ? 'estratificada, tendo como estratos as áreas da Tabela 1' : 'simples'}, com parcelas retangulares de ${br(Pm.comprimento, 0)} m × ${br(Pm.largura, 0)} m (${br(aP, 0)} m²). Foram medidas ${n} parcelas, que somam ${br(amostraHa, 4)} ha amostrados, o que corresponde a uma intensidade amostral de ${br(R.areaHa ? amostraHa / R.areaHa * 100 : null, 2)}% da área. ${gpsTxt}${difTxt}`));
     b.push(H2('4.2 Coleta de dados'));
     b.push(P(euc
       ? `Em cada parcela foi medida a circunferência à altura do peito (CAP, a 1,30 m do solo) de todos os fustes, com registro das falhas de plantio, e a altura total de parte das árvores. As alturas não medidas foram estimadas pela relação hipsométrica ln(H) = b0 + b1 · (1/DAP), ajustada para cada parcela.`
