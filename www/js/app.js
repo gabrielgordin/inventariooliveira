@@ -772,7 +772,8 @@
       <div class="grade2"><label>Tipo<select id="pt-tipo"><option value="arvore">Árvore</option><option value="outro">Outro (água, divisa…)</option><option value="planejado">Ponto planejado</option></select></label>
       <label>Observação<input id="pt-obs"></label></div>
       <div class="linha-botoes"><button data-a="marcar-ponto">Marcar ponto GPS</button>
-      <label class="botao sec">Importar GPX<input type="file" accept=".gpx,application/gpx+xml" data-a="importar-gpx" hidden></label></div></div>
+      <label class="botao sec">Importar GPX<input type="file" accept=".gpx,application/gpx+xml,application/xml,text/xml,application/octet-stream" data-a="importar-gpx" hidden></label>
+      <button class="sec" data-a="exp" data-f="gpx">Exportar GPX (Garmin)</button></div></div>
       <div class="lista">${L.map(p => `<div class="item ponto"><span><b>${esc(p.especie || p.nome || '—')}</b> <span class="mudo">${tipos[p.tipo] || p.tipo}</span>
         ${p.situacao ? `<span class="tag ruim">${esc(p.situacao)}</span>` : ''}${p.tipo === 'planejado' ? (p.feito ? ' <span class="tag bom">feita</span>' : ' <span class="tag">a fazer</span>') : ''}</span><span class="mudo">${p.hora ? esc(p.hora.slice(5, 16)) : ''} · ±${fmt(p.acc, 1)} m${p.obs ? ' · ' + esc(p.obs) : ''}</span>
         <span class="botoes-ponto">${p.tipo === 'planejado' && !p.feito ? `<button class="mini" data-a="navegar" data-id="${p.id}" title="Ir até este ponto">🧭</button>` : ''}<button class="mini sec" data-a="foto" data-tipo="ponto" data-id="${p.id}" title="Foto do ponto">📷</button><button class="mini sec" data-a="del-ponto" data-id="${p.id}">✕</button></span>
@@ -791,6 +792,7 @@
       <p class="mudo">Planilha de campo do TR (nº do indivíduo, fuste, nome vulgar e científico, CAP, DAP, altura, coordenadas), lista de espécies e relatório final.</p>
       <button class="largo sec" data-a="exp" data-f="kml">Mapa das árvores (.kml)</button>
       <button class="largo sec" data-a="exp" data-f="geojson">Mapa para o Guru Maps (.geojson)</button>
+      <button class="largo sec" data-a="exp" data-f="gpx">Pontos para o GPS Garmin (.gpx)</button>
       <button class="largo sec" data-a="exp" data-f="png">Planta com as árvores numeradas (.png)</button>
       <button class="largo sec" data-a="exp" data-f="fotos">Fotos (${S.fotos.length}) para a pasta</button></div>${backupHTML}`;
     return `${nat ? `<div class="cartao"><h3>PIA – Estudos de Flora</h3>
@@ -809,9 +811,10 @@
       <button class="largo sec" data-a="exp" data-f="csv">Dados de campo (.csv)</button>
       <button class="largo sec" data-a="exp" data-f="kml">Mapa: parcelas e pontos (.kml)</button>
       <button class="largo sec" data-a="exp" data-f="geojson">Mapa para o Guru Maps (.geojson)</button>
+      <button class="largo sec" data-a="exp" data-f="gpx">Pontos para o GPS Garmin (.gpx)</button>
       <button class="largo sec" data-a="exp" data-f="png">Mapa em imagem (.png)</button>
       <button class="largo sec" data-a="exp" data-f="fotos">Fotos (${S.fotos.length}) para a pasta</button>
-      <p class="mudo">Desenho das áreas do KML com as parcelas numeradas, legenda, escala e coordenadas UTM.</p></div>
+      <p class="mudo">O .gpx leva as parcelas a fazer, os centros e vértices das lançadas, os pontos e o contorno dos talhões. Copie para a pasta Garmin/GPX do GPSMAP (pelo cabo OTG ou pelo computador). O .png é o desenho das áreas do KML com as parcelas numeradas, legenda, escala e coordenadas UTM.</p></div>
       ${backupHTML}`;
   }
   abaExportar.backup = function () {
@@ -1581,6 +1584,7 @@
       if (f === 'csv') { blob = Exportar.csv(proj, [...S.parcelas].sort(ordNum)); nome = Exportar.nomeArquivo(proj, 'dados', 'csv'); }
       if (f === 'kml') { blob = Exportar.kml(proj, S.parcelas, ptsMapa); nome = Exportar.nomeArquivo(proj, 'mapa', 'kml'); }
       if (f === 'geojson') { blob = Exportar.geojson(proj, S.parcelas, ptsMapa); nome = Exportar.nomeArquivo(proj, 'mapa', 'geojson'); }
+      if (f === 'gpx') { blob = Exportar.gpx(proj, S.parcelas, ptsMapa); nome = Exportar.nomeArquivo(proj, 'garmin', 'gpx'); }
       if (f === 'png') { blob = await MapaPNG.gerar(proj, [...S.parcelas].filter(p => !p.censo).sort(ordNum), ptsMapa, S.fotos); nome = Exportar.nomeArquivo(proj, 'mapa', 'png'); }
       if (f === 'backup') {
         blob = Exportar.backup(proj, S.parcelas, S.pontos, S.fotos); nome = Exportar.nomeArquivo(proj, 'backup', 'json');
@@ -1623,7 +1627,12 @@
       if (idx.length) toast(`${idx.length - atualizados ? `${idx.length - atualizados} estrato(s) novo(s)` : ''}${idx.length - atualizados && atualizados ? ', ' : ''}${atualizados ? `${atualizados} atualizado(s)` : ''}. Confira as áreas.`, 'ok'); render();
     }
     if (tipo === 'importar-gpx') {
-      const w = Geo.lerGPX(txt); if (!w.length) return toast('Nenhum waypoint no GPX', 'erro');
+      let w = Geo.lerGPX(txt); if (!w.length) return toast('Nenhum waypoint no GPX', 'erro');
+      /* Vértices marcados no Garmin com o nome "P01-V1", "P01-V2"… vão para a parcela de mesmo número */
+      const ehVertice = nm => /^P\s*\d+\s*-\s*V\s*\d+$/i.test(String(nm).trim());
+      const verts = w.filter(p => ehVertice(p.nome));
+      if (verts.length) { await importarVerticesGPX(verts); w = w.filter(p => !ehVertice(p.nome)); }
+      if (!w.length) { render(); return; }
       const comoPlan = confirm(`${w.length} waypoints. Importar como PONTOS PLANEJADOS?\n\nOK = planejados · Cancelar = pontos marcados em campo (tipo "outro")`);
       for (const p of w) await salvarPonto({ id: uid(), projetoId: S.projeto.id, tipo: comoPlan ? 'planejado' : 'outro', nome: p.nome, obs: p.desc, lat: p.lat, lon: p.lon, acc: null, hora: p.hora ? p.hora.replace('T', ' ').slice(0, 19) : '' });
       toast(`${w.length} pontos importados`, 'ok'); render();
@@ -1654,6 +1663,32 @@
       await salvarParcela(pc);
     }
     toast(`${casam.length} parcela(s) com os vértices do KML`, 'ok');
+  }
+  /* Waypoints "P01-V1"… do GPS Garmin viram os vértices da parcela de mesmo número.
+     Os vértices que a parcela já tinha ficam guardados em pc.verticesCelular. */
+  async function importarVerticesGPX(lista) {
+    const dig = s => { const m = String(s ?? '').match(/\d+/); return m ? +m[0] : null; };
+    const idxV = s => +(String(s).match(/V\s*(\d+)\s*$/i) || [])[1] || 0;
+    const grupos = new Map();
+    lista.forEach(p => { const k = dig(p.nome); if (!grupos.has(k)) grupos.set(k, []); grupos.get(k).push(p); });
+    const por = new Map(S.parcelas.filter(p => !p.censo).map(p => [dig(p.numero), p]));
+    const casam = [...grupos].filter(([k]) => por.has(k)).map(([k, L]) => ({ pc: por.get(k), L: L.sort((a, b) => idxV(a.nome) - idxV(b.nome)) }));
+    const semPar = [...grupos.keys()].filter(k => !por.has(k));
+    if (!casam.length) { toast(`O GPX tem ${lista.length} vértice(s) (P01-V1…), mas nenhum número bate com as parcelas deste inventário. Abra as parcelas antes.`, 'aviso'); return; }
+    const comV = casam.filter(x => x.pc.vertices.length);
+    const ok = await simNao(`Vértices do GPS Garmin (${lista.length})`,
+      `<p>Usar os vértices do GPX nas parcelas <b>${casam.map(x => `${esc(x.pc.numero)} (${x.L.length})`).join(', ')}</b>?</p>
+       ${comV.length ? `<p>As parcelas <b>${comV.map(x => esc(x.pc.numero)).join(', ')}</b> já têm vértices: serão <b>substituídos</b> pelos do Garmin (os atuais ficam guardados).</p>` : ''}
+       ${semPar.length ? `<p class="mudo">Sem parcela com o mesmo número no app: ${semPar.map(k => 'P' + k).join(', ')}.</p>` : ''}`,
+      { sim: 'USAR O GARMIN', nao: 'NÃO', perigo: false });
+    if (!ok) return;
+    for (const { pc, L } of casam) {
+      if (pc.vertices.length && !pc.vertices.some(v => v.origem === 'garmin')) pc.verticesCelular = pc.vertices;
+      pc.vertices = L.filter(v => Number.isFinite(v.lat) && Number.isFinite(v.lon)).map((v, i) => ({ lat: v.lat, lon: v.lon, alt: v.alt, acc: null, n: 1,
+        hora: v.hora && !isNaN(new Date(v.hora)) ? new Date(v.hora).toLocaleString('sv-SE').slice(0, 19) : '', nome: `V${i + 1}`, origem: 'garmin' }));
+      autoEstrato(pc); await salvarParcela(pc);
+    }
+    toast(`${casam.length} parcela(s) com os vértices do Garmin`, 'ok');
   }
   /* Pontos do KML como parcelas planejadas. Ponto com o mesmo número de um planejado que já existe
      ATUALIZA a posição dele (não duplica); os planejados que não vieram no KML podem ser removidos. */

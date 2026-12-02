@@ -1,4 +1,4 @@
-/* Exportação: XLSX, CSV, KML, GeoJSON e backup (JSON). */
+/* Exportação: XLSX, CSV, KML, GeoJSON, GPX (Garmin) e backup (JSON). */
 (function (root) {
   'use strict';
   const semVirgula = s => String(s).replace(/,/g, '').replace(/[\\/:*?"<>|]/g, '-').replace(/\s+/g, '_');
@@ -233,6 +233,44 @@
     }).join('\n');
     return new Blob([`<?xml version="1.0" encoding="UTF-8"?>\n<kml xmlns="http://www.opengis.net/kml/2.2"><Document><name>${x(proj.nome)}</name>${estilos}\n${pm}\n</Document></kml>`], { type: 'application/vnd.google-earth.kml+xml' });
   }
+  /* ---------- GPX para o GPS Garmin (GPSMAP 64sx/64sc) ----------
+     Waypoints: parcelas planejadas ainda a fazer (P01…), centro das parcelas lançadas (P01),
+     vértices (P01-V1…, o mesmo padrão que a importação de KML entende) e os demais pontos.
+     Os estratos (talhões) vão como trilhas fechadas, que o Garmin desenha no mapa.
+     Copie o arquivo para a pasta Garmin/GPX do aparelho. */
+  function gpx(proj, parcelas, pontos) {
+    const x = s => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+    const n7 = v => (+v).toFixed(7);
+    const quando = h => { if (!h) return ''; const d = new Date(String(h).replace(' ', 'T')); return isNaN(d) ? '' : `<time>${d.toISOString()}</time>`; };
+    const usados = new Set();
+    const unico = nome => { let base = String(nome || 'Ponto').trim() || 'Ponto', s = base, k = 2; while (usados.has(s)) s = `${base} (${k++})`; usados.add(s); return s; };
+    const wpts = [];
+    const wpt = (lat, lon, nome, o = {}) => {
+      if (!Number.isFinite(lat) || !Number.isFinite(lon)) return;
+      wpts.push(`<wpt lat="${n7(lat)}" lon="${n7(lon)}">${Number.isFinite(o.alt) ? `<ele>${o.alt.toFixed(1)}</ele>` : ''}${quando(o.hora)}<name>${x(unico(nome))}</name>${o.desc ? `<desc>${x(o.desc)}</desc>` : ''}<sym>${x(o.sym || 'Waypoint')}</sym></wpt>`);
+    };
+    const nomeP = num => /^\d+$/.test(String(num)) ? `P${num}` : String(num);
+    pontos.filter(p => p.tipo === 'planejado' && !p.feito).forEach(p =>
+      wpt(p.lat, p.lon, p.nome, { sym: 'Flag, Blue', desc: ['Parcela planejada (a fazer)', p.estrato].filter(Boolean).join(' · ') }));
+    parcelas.filter(pc => !pc.censo && !pc.excluir).forEach(pc => {
+      const v = App.verticesOrdenados(proj, pc); if (!v.length) return;
+      const c = v.length >= 3 ? Geo.deUTM(Geo.centro(v).E, Geo.centro(v).N, v[0].zona, v[0].lat < 0) : null;
+      if (c) wpt(c.lat, c.lon, nomeP(pc.numero), { sym: 'Flag, Green', desc: ['Parcela lançada', pc.estrato].filter(Boolean).join(' · ') });
+      // numerados na ordem em que foram marcados, como aparecem na tela da parcela
+      pc.vertices.forEach((p, i) => wpt(p.lat, p.lon, `${nomeP(pc.numero)}-V${i + 1}`, { sym: 'Pin, Green', alt: p.alt, hora: p.hora,
+        desc: p.gerado ? 'vértice gerado pelo app' : (p.acc != null ? `±${(+p.acc).toFixed(1)} m · ${p.n || 1} leitura${(p.n || 1) > 1 ? 's' : ''}` : '') }));
+    });
+    pontos.filter(p => p.tipo !== 'planejado').forEach(p =>
+      wpt(p.lat, p.lon, p.especie || p.nome || p.tipo, { hora: p.hora, alt: p.alt, desc: [p.situacao, p.obs].filter(Boolean).join(' · ') }));
+    const trks = (proj.estratos || []).filter(e => e.coords?.length >= 3).map(e => {
+      const c = [...e.coords, e.coords[0]];
+      return `<trk><name>${x(e.nome)}</name><desc>${x(`Estrato · ${e.areaHa ?? ''} ha`)}</desc><trkseg>${c.map(p => `<trkpt lat="${n7(p.lat)}" lon="${n7(p.lon)}"/>`).join('')}</trkseg></trk>`;
+    });
+    const txt = `<?xml version="1.0" encoding="UTF-8"?>\n<gpx version="1.1" creator="Inventario Florestal" xmlns="http://www.topografix.com/GPX/1/1">\n`
+      + `<metadata><name>${x(proj.nome)}</name><time>${new Date().toISOString()}</time></metadata>\n${wpts.join('\n')}\n${trks.join('\n')}\n</gpx>\n`;
+    return new Blob([txt], { type: 'application/gpx+xml' });
+  }
+
   // ---------- censo de árvores isoladas (TR do IEF e item 5.3 do PIA) ----------
   function censoXLSX(proj, R, fotos = []) {
     const wb = XLSX.utils.book_new(), C = R.censo, P = proj.params, z = proj.zonaUTM || null;
@@ -268,5 +306,5 @@
     return new Blob([JSON.stringify({ formato: 'inventario-florestal', versao: 2, exportado: new Date().toISOString(), enviadoPor: (root.App && App.equipe && App.equipe()) || '', projeto: proj, parcelas, pontos, fotos })], { type: 'application/json' });
   }
 
-  root.Exportar = { entregar, enviar, nomeArquivo, planilhaXLSX, censoXLSX, csv, geojson, kml, backup, nomesFotos, semVirgula };
+  root.Exportar = { entregar, enviar, nomeArquivo, planilhaXLSX, censoXLSX, csv, geojson, kml, gpx, backup, nomesFotos, semVirgula };
 })(window);
