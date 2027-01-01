@@ -32,7 +32,7 @@
 
   // árvores isoladas (censo 100%): mesmas equações da nativa; GPS de cada árvore
   PRESETS.isoladas = { ...PRESETS.cerrado, segundosArvore: 5 };
-  const GRUPOS_ECO = ['Pioneira', 'Secundária inicial', 'Secundária tardia', 'Clímax'];
+  const GRUPOS_ECO = ['Pioneira', 'Secundária inicial', 'Secundária tardia', 'Clímax', 'Exótica (não se aplica)'];
 
   const S = { view: 'home', aba: 'parcelas', projeto: null, parcelas: [], pontos: [], fotos: [], parcelaId: null, editando: null, extras: [], equipe: '', mapa: null,
     sol: false, teclado: true, campo: null, sujo: false, alvoId: null };
@@ -42,11 +42,21 @@
   // espécie ameaçada (Portaria GM/MMA 1.783/2026), pelo nome científico do cadastro
   const ameaca = (nome, proj = S.projeto) => window.AMEACADAS ? AMEACADAS.buscar(cientifico(proj, nome)) : null;
   const tagAmeaca = nome => { const a = ameaca(nome); return a && !a.genero ? ` <span class="tag ruim" title="${esc(a.catNome)} — Portaria GM/MMA 1.783/2026">ameaçada ${a.cat}</span>` : ''; };
+  /* nome científico aceito: sinônimos e grafias antigas (ex.: Orbignya speciosa, Tabebuia vellosoi) viram o nome atual */
+  const SIN = Object.fromEntries(Object.entries(window.SINONIMOS || {}).map(([k, v]) => [k.toLowerCase().replace(/\s+/g, ' ').trim(), v]));
+  const aceito = c => { const t = String(c || '').trim(), m = t.match(/^(.*?)(\s*\(conferir\))?$/); const k = m[1].toLowerCase().replace(/\s+/g, ' ');
+    return SIN[k] ? SIN[k] + (m[2] || '') : t; };
+  // espécies que a base dá para um nome popular (pode ser mais de uma: araticum, ipê-amarelo, guatambu…)
+  const candidatos = nome => { const n = chaveEsp(nome); return n ? [...new Set(ESPECIES_BASE.filter(e => chaveEsp(e[0]) === n && e[1]).map(e => aceito(e[1])))] : []; };
   function cientifico(proj, nome) {
     const n = chaveEsp(nome); if (!n) return '';
-    const l = (proj?.especies || []).find(e => chaveEsp(e[0]) === n && e[1]) || ESPECIES_BASE.find(e => chaveEsp(e[0]) === n);
-    return l ? l[1] : '';
+    const l = (proj?.especies || []).find(e => chaveEsp(e[0]) === n && e[1]);
+    if (l) return aceito(l[1]);
+    const c = candidatos(nome);
+    return c.length > 1 ? c[0] + ' (conferir)' : c[0] || '';
   }
+  const semConferir = c => String(c || '').replace(/\s*\(conferir\)/, '');
+  const infoEsp = c => (window.ESPECIES_INFO || {})[semConferir(aceito(c))] || null;
   const params = proj => ({ ...proj.params, areaParcela: proj.params.comprimento * proj.params.largura });
   // Nativa: a equação vem da fisionomia do estrato da parcela (ou a padrão do inventário)
   function fisionomiaDe(proj, pc) {
@@ -449,12 +459,16 @@
     const L = [...nomes.values()].sort((a, b) => a.localeCompare(b, 'pt-BR'));
     if (!L.length) return '';
     return `<details class="cartao" id="esp-lista"><summary>Espécies: nome científico e grupo ecológico (${L.length})</summary>
-      <p class="mudo">O nome científico decide a família e a conferência com as listas de ameaçadas e imunes. O grupo ecológico vai para a composição florística do PIA.</p>
-      ${L.map(n => { const g = grupoEco(pr, n); return `<div class="esp-linha" data-esp="${esc(n)}"><b>${esc(n)}</b>
-        <input class="esp-cien" value="${esc(cientifico(pr, n).replace(/\s*\(conferir\)/, ''))}" placeholder="nome científico">
+      <p class="mudo">O nome científico decide a família e a conferência com as listas de ameaçadas e imunes. O grupo ecológico vai para a composição florística do PIA. Os dois já vêm da lista de espécies do app; mude só o que for diferente neste inventário.</p>
+      ${L.map((n, k) => { const g = grupoEco(pr, n), c = cientifico(pr, n), cand = candidatos(n), conf = / \(conferir\)$/.test(c);
+        return `<div class="esp-linha" data-esp="${esc(n)}"><b>${esc(n)}</b>${conf ? ` <span class="tag ruim" title="Este nome popular vale para ${cand.length} espécies na lista: escolha a certa">conferir: ${cand.length} espécies</span>` : ''}
+        <input class="esp-cien" list="esp-cand-${k}" value="${esc(semConferir(c))}" placeholder="nome científico">${cand.length > 1 ? `<datalist id="esp-cand-${k}">${cand.map(x => `<option value="${esc(x)}">`).join('')}</datalist>` : ''}
+        <small class="mudo esp-fam">${esc(Familias.de(c))}</small>
         <select class="esp-grp"><option value="">Grupo ecológico…</option>${GRUPOS_ECO.map(x => `<option ${g === x ? 'selected' : ''}>${x}</option>`).join('')}</select></div>`; }).join('')}</details>`;
   }
-  const grupoEco = (proj, nome) => ((proj?.especies || []).find(e => chaveEsp(e[0]) === chaveEsp(nome)) || [])[2] || '';
+  const grupoEco = (proj, nome) => ((proj?.especies || []).find(e => chaveEsp(e[0]) === chaveEsp(nome)) || [])[2] || infoEsp(cientifico(proj, nome))?.[1] || '';
+  // espécies lançadas cujo nome popular vale para mais de uma espécie e que ainda não foram conferidas
+  const aConferir = proj => { const m = new Map(); S.parcelas.forEach(pc => pc.arvores.forEach(a => { if (a.nome && / \(conferir\)$/.test(cientifico(proj, a.nome))) m.set(chaveEsp(a.nome), a.nome.trim()); })); return [...m.values()]; };
 
   // dados que só o relatório em Word usa
   const CAMPOS_REL = [['propriedade', 'Imóvel (fazenda, sítio)'], ['municipio', 'Município / UF'], ['requerente', 'Requerente ou proprietário'], ['documento', 'CPF / CNPJ (opcional)'],
@@ -498,9 +512,11 @@
       document.querySelectorAll('[data-esp]').forEach(row => {
         const pop = row.dataset.esp, cien = row.querySelector('.esp-cien').value.trim(), grp = row.querySelector('.esp-grp').value;
         const i = L.findIndex(e => chaveEsp(e[0]) === chaveEsp(pop));
-        const base0 = cientifico(base, pop).replace(/\s*\(conferir\)/, '');
-        if (i >= 0) L[i] = [L[i][0], cien, grp];
-        else if (cien !== base0 || grp) L.push([pop, cien, grp]);
+        const cb = cientifico(base, pop), base0 = semConferir(cb), grpBase = infoEsp(cien)?.[1] || '';
+        // guarda no inventário só o que difere da lista do app, ou o que foi conferido (nome de mais de uma espécie)
+        const proprio = cien !== base0 || / \(conferir\)$/.test(cb) || (grp && grp !== grpBase);
+        if (i >= 0) L[i] = [L[i][0], cien, grp && grp !== grpBase ? grp : ''];
+        else if (proprio) L.push([pop, cien, grp && grp !== grpBase ? grp : '']);
       });
       out.especies = L;
     }
@@ -1565,6 +1581,11 @@
 
   async function exportar(f) {
     const proj = S.projeto, R = calcular(proj, S.parcelas);
+    if (['docx', 'pia', 'sinaflor', 'xlsx'].includes(f)) {
+      const cf = aConferir(proj);
+      if (cf.length && !(await simNao('Nomes científicos a conferir', `<p>${cf.length === 1 ? 'Este nome popular vale' : 'Estes nomes populares valem'} para mais de uma espécie na lista do app: <b>${cf.map(esc).join(', ')}</b>.</p>
+        <p>O documento vai sair com a primeira espécie de cada um. Para escolher a certa, vá em <b>Ajustes › Espécies</b>.</p>`, { sim: 'GERAR ASSIM', nao: 'VOLTAR', perigo: false }))) return;
+    }
     try {
       let blob, nome;
       if (f === 'fotos') { await exportarFotos(); return; }
@@ -1823,7 +1844,16 @@
     if (inp.id === 'e-nome') { if (usaTeclado()) { inp.blur(); marcarCampo('e-h'); } else $('#e-h').focus(); }
     else inp.blur();
   }
-  document.addEventListener('input', e => { if (e.target.dataset?.sug) mostrarSugestoes(e.target); });
+  document.addEventListener('input', e => {
+    if (e.target.dataset?.sug) mostrarSugestoes(e.target);
+    // editor de espécies: ao trocar o científico, o grupo ecológico e a família acompanham (se o grupo não foi mudado à mão)
+    if (e.target.classList?.contains('esp-cien')) {
+      const row = e.target.closest('.esp-linha'), sel = row.querySelector('.esp-grp'), inf = infoEsp(e.target.value);
+      if (inf && !sel.dataset.manual) sel.value = inf[1];
+      const fam = row.querySelector('.esp-fam'); if (fam) fam.textContent = Familias.de(e.target.value) || '';
+    }
+    if (e.target.classList?.contains('esp-grp')) e.target.dataset.manual = '1';
+  });
   document.addEventListener('focusin', e => {
     if (e.target.dataset?.sug) { mostrarSugestoes(e.target); if (e.target.id === 'e-nome') document.body.classList.add('digitando-nome'); }
   });

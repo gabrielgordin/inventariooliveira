@@ -64,8 +64,19 @@
   const G = {};
   Object.entries(F).forEach(([fam, gs]) => gs.split(/\s+/).forEach(g => { G[g.toLowerCase()] = fam; }));
   // família a partir do nome científico ("Qualea grandiflora", "Myrcia sp.", "Hymenaea (conferir)")
+  // família e gênero que a lista de espécies do app (especies.js) já traz
+  let GI = null;
+  function deInfo(nome) {
+    const I = root.ESPECIES_INFO; if (!I) return '';
+    if (I[nome]) return I[nome][0];
+    if (!GI) { GI = {}; Object.entries(I).forEach(([n, v]) => { GI[n.split(' ')[0].toLowerCase()] = v[0]; }); }
+    return GI[nome.split(' ')[0].toLowerCase()] || '';
+  }
   function de(cientifico) {
-    const g = String(cientifico || '').replace(/\(.*?\)/g, '').trim().split(/\s+/)[0].toLowerCase();
+    const limpo = String(cientifico || '').replace(/\(.*?\)/g, '').replace(/\s+/g, ' ').trim();
+    const aceito = (root.SINONIMOS && root.SINONIMOS[limpo]) || limpo;
+    const porLista = aceito && deInfo(aceito); if (porLista) return porLista;
+    const g = aceito.split(/\s+/)[0].toLowerCase();
     // gênero fora da tabela: usa a família que o anexo da Portaria GM/MMA 1.783/2026 dá para ele
     return G[g] || (root.AMEACADAS && root.AMEACADAS.familiaDoGenero[g]) || '';
   }
